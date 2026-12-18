@@ -1,0 +1,207 @@
+/**
+ * Fixed-timestep (60 Hz) CS-style player controller.
+ * Pure math — no Three.js — so the same code can run server-side for
+ * authoritative movement / reconciliation later.
+ *
+ * Collision: separate-axis AABB sweep (X, then Z, then Y) against static
+ * map boxes. Touching faces never count as overlap (EPS), which is what
+ * lets the player slide along walls and around corners without snagging.
+ */
+import type { MapBox, SpawnPoint, Vec3 } from './mapData';
+
+export interface MoveInput {
+  forward: boolean;
+  back: boolean;
+  left: boolean;
+  right: boolean;
+  walk: boolean;
+  crouch: boolean;
+  jump: boolean;
+}
+
+export const NO_INPUT: MoveInput = {
+  forward: false, back: false, left: false, right: false, walk: false, crouch: false, jump: false,
+};
+
+export const PLAYER_CFG = {
+  radius: 0.4, // half-width of the player's AABB on X/Z
+  standHeight: 1.8,
+  crouchHeight: 1.2,
+  standEye: 1.65,
+  crouchEye: 1.05,
+  crouchLerp: 14, // eye-height smoothing rate (1/s)
+  runSpeed: 6.4,
+  walkSpeed: 3.4,
+  crouchSpeed: 2.2,
+  groundAccel: 10,
+  airAccel: 2,
+  friction: 6,
+  stopSpeed: 2.5, // below this speed, friction acts as a constant deceleration
+  jumpVelocity: 7, // apex ≈ 1.22 m: clears 1 m cover
+  gravity: 20,
+  maxFall: 40,
+  killY: -30,
+} as const;
+
+const C = PLAYER_CFG;
+const EPS = 1e-5;
+type Axis = 0 | 1 | 2;
+
+export class PlayerController {
+  readonly pos: Vec3 = [0, 0, 0]; // feet
+  readonly prevPos: Vec3 = [0, 0, 0];
+  readonly vel: Vec3 = [0, 0, 0];
+  yaw = 0;
+  pitch = 0;
+  onGround = false;
+  crouched = false;
+  eyeHeight: number = C.standEye;
+  prevEyeHeight: number = C.standEye;
+  private jumpHeld = false;
+  private spawnPoint: SpawnPoint | null = null;
+
+  constructor(private readonly boxes: readonly MapBox[]) {}
+
+  spawn(s: SpawnPoint): void {
+    this.spawnPoint = s;
+    for (let i = 0; i < 3; i++) {
+      this.pos[i] = this.prevPos[i] = s.pos[i];
+      this.vel[i] = 0;
+    }
+    this.yaw = s.yaw;
+    this.pitch = 0;
+    this.crouched = false;
+    this.eyeHeight = this.prevEyeHeight = C.standEye;
+  }
+
+  get height(): number {
+    return this.crouched ? C.crouchHeight : C.standHeight;
+  }
+
+  get horizontalSpeed(): number {
+    return Math.hypot(this.vel[0], this.vel[2]);
+  }
+
+  /** Interpolated eye position for rendering (alpha in [0,1] between ticks). */
+  eyePosition(alpha: number): Vec3 {
+    const p = this.prevPos, c = this.pos;
+    const eye = this.prevEyeHeight + (this.eyeHeight - this.prevEyeHeight) * alpha;
+    return [p[0] + (c[0] - p[0]) * alpha, p[1] + (c[1] - p[1]) * alpha + eye, p[2] + (c[2] - p[2]) * alpha];
+  }
+
+  fixedUpdate(input: MoveInput, dt: number): void {
+    for (let i = 0; i < 3; i++) this.prevPos[i] = this.pos[i];
+    this.prevEyeHeight = this.eyeHeight;
+
+    // Crouch: instant hitbox change, smooth camera. Only stand up if there's headroom.
+    if (input.crouch) this.crouched = true;
+    else if (this.crouched && this.fits(C.standHeight)) this.crouched = false;
+    const targetEye = this.crouched ? C.crouchEye : C.standEye;
+    this.eyeHeight += (targetEye - this.eyeHeight) * (1 - Math.exp(-C.crouchLerp * dt));
+
+    // Wish direction from WASD relative to yaw (yaw 0 looks down -Z).
+    const fwd = (input.forward ? 1 : 0) - (input.back ? 1 : 0);
+    const side = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+    const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
+    let wx = -sin * fwd + cos * side;
+    let wz = -cos * fwd - sin * side;
+    const len = Math.hypot(wx, wz);
+    if (len > 0) { wx /= len; wz /= len; }
+    const maxSpeed = this.crouched ? C.crouchSpeed : input.walk ? C.walkSpeed : C.runSpeed;
+    const wishSpeed = len > 0 ? maxSpeed : 0;
+
+    // Jump on press (not hold) — no auto-bhop.
+    if (input.jump && !this.jumpHeld && this.onGround) {
+      this.vel[1] = C.jumpVelocity;
+      this.onGround = false;
+    }
+    this.jumpHeld = input.jump;
+
+    if (this.onGround) {
+      this.applyFriction(dt);
+      this.accelerate(wx, wz, wishSpeed, C.groundAccel, dt);
+    } else {
+      this.accelerate(wx, wz, wishSpeed, C.airAccel, dt);
+    }
+    this.vel[1] = Math.max(this.vel[1] - C.gravity * dt, -C.maxFall);
+
+    this.onGround = false;
+    this.moveAxis(0, this.vel[0] * dt);
+    this.moveAxis(2, this.vel[2] * dt);
+    this.moveAxis(1, this.vel[1] * dt);
+
+    if (this.pos[1] < C.killY && this.spawnPoint) this.spawn(this.spawnPoint);
+  }
+
+  /** Quake/Source-style friction: exponential at speed, linear near zero. */
+  private applyFriction(dt: number): void {
+    const speed = this.horizontalSpeed;
+    if (speed < 0.05) {
+      this.vel[0] = this.vel[2] = 0;
+      return;
+    }
+    const drop = Math.max(speed, C.stopSpeed) * C.friction * dt;
+    const scale = Math.max(speed - drop, 0) / speed;
+    this.vel[0] *= scale;
+    this.vel[2] *= scale;
+  }
+
+  /**
+   * Source-style acceleration: only adds speed along wishdir up to wishSpeed.
+   * Pressing the opposite key adds accel *on top of* friction, which gives the
+   * crisp counter-strafe stop.
+   */
+  private accelerate(wx: number, wz: number, wishSpeed: number, accel: number, dt: number): void {
+    if (wishSpeed <= 0) return;
+    const current = this.vel[0] * wx + this.vel[2] * wz;
+    const add = wishSpeed - current;
+    if (add <= 0) return;
+    const before = this.horizontalSpeed;
+    const a = Math.min(accel * wishSpeed * dt, add);
+    this.vel[0] += a * wx;
+    this.vel[2] += a * wz;
+    // Accel may steer but never push total speed past max(wishSpeed, previous speed):
+    // no diagonal wall-hug speed gain, no air-strafe speed gain.
+    const after = this.horizontalSpeed;
+    const cap = Math.max(wishSpeed, before);
+    if (after > cap) {
+      this.vel[0] *= cap / after;
+      this.vel[2] *= cap / after;
+    }
+  }
+
+  private moveAxis(axis: Axis, delta: number): void {
+    if (delta === 0) return;
+    this.pos[axis] += delta;
+    const h = this.height;
+    for (const b of this.boxes) {
+      if (!this.overlaps(b, h)) continue;
+      if (axis === 1) {
+        if (delta < 0) {
+          this.pos[1] = b.max[1];
+          this.onGround = true;
+        } else {
+          this.pos[1] = b.min[1] - h;
+        }
+      } else {
+        this.pos[axis] = delta > 0 ? b.min[axis] - C.radius : b.max[axis] + C.radius;
+      }
+      this.vel[axis] = 0;
+    }
+  }
+
+  private overlaps(b: MapBox, h: number): boolean {
+    const [x, y, z] = this.pos;
+    const r = C.radius;
+    return (
+      x - r < b.max[0] - EPS && x + r > b.min[0] + EPS &&
+      y < b.max[1] - EPS && y + h > b.min[1] + EPS &&
+      z - r < b.max[2] - EPS && z + r > b.min[2] + EPS
+    );
+  }
+
+  private fits(h: number): boolean {
+    for (const b of this.boxes) if (this.overlaps(b, h)) return false;
+    return true;
+  }
+}

@@ -1,0 +1,15 @@
+# Render Blueprint: one free Node web service in Singapore serving the built
+# client (dist/) and the WebSocket game rooms (/ws/<ROOM>) from the same port.
+services:
+  - type: web
+    name: greybox-fps
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"

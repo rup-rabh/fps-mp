@@ -1,0 +1,131 @@
+/** DOM HUD + ESC pause menu + persisted settings. DOM writes are change-gated. */
+
+export interface Settings {
+  sensitivity: number; // CS-style: degrees per count = sensitivity * 0.022
+  volume: number;
+  fpsCap: boolean;
+}
+
+const KEY = 'greybox-fps-settings';
+const DEFAULTS: Settings = { sensitivity: 2, volume: 0.5, fpsCap: true };
+
+export function loadSettings(): Settings {
+  try {
+    return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') };
+  } catch {
+    return { ...DEFAULTS };
+  }
+}
+
+function saveSettings(s: Settings): void {
+  localStorage.setItem(KEY, JSON.stringify(s));
+}
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+export class Hud {
+  private readonly hitEl = $('hitmarker');
+  private readonly ammoEl = $('ammo');
+  private readonly weaponEl = $('weaponName');
+  private readonly reloadBar = $('reloadBar');
+  private readonly reloadFill = $('reloadBar').firstElementChild as HTMLElement;
+  private readonly perfEl = $('perf');
+  private readonly statsEl = $('stats');
+  private readonly logEl = $('log');
+  private readonly menuEl = $('menu');
+  private hitT = 0;
+  private hitDur = 0.2;
+  private logLines: { text: string; cls: string; t: number }[] = [];
+  private frames = 0;
+  private fpsTime = 0;
+  private worstFrame = 0;
+  private cache = new Map<HTMLElement, string>();
+
+  constructor(settings: Settings, onChange: (s: Settings) => void) {
+    const sens = $<HTMLInputElement>('sens');
+    const vol = $<HTMLInputElement>('vol');
+    const cap = $<HTMLInputElement>('cap');
+    const sync = () => {
+      $('sensVal').textContent = settings.sensitivity.toFixed(2);
+      $('volVal').textContent = Math.round(settings.volume * 100) + '%';
+    };
+    sens.value = String(settings.sensitivity);
+    vol.value = String(settings.volume);
+    cap.checked = settings.fpsCap;
+    sync();
+    const commit = () => { sync(); saveSettings(settings); onChange(settings); };
+    sens.addEventListener('input', () => { settings.sensitivity = Number(sens.value); commit(); });
+    vol.addEventListener('input', () => { settings.volume = Number(vol.value); commit(); });
+    cap.addEventListener('change', () => { settings.fpsCap = cap.checked; commit(); });
+  }
+
+  showMenu(show: boolean): void {
+    this.menuEl.style.display = show ? 'flex' : 'none';
+  }
+
+  hitmarker(head: boolean, kill: boolean): void {
+    this.hitDur = kill ? 0.4 : 0.22;
+    this.hitT = this.hitDur;
+    this.hitEl.className = (head ? 'head ' : '') + (kill ? 'kill' : '');
+  }
+
+  log(text: string, cls = ''): void {
+    this.logLines.unshift({ text, cls, t: 4 });
+    this.logLines.length = Math.min(this.logLines.length, 6);
+    this.renderLog();
+  }
+
+  weapon(name: string, mag: number, reserve: number, reload: number | null): void {
+    this.set(this.weaponEl, name);
+    const res = Number.isFinite(reserve) ? String(reserve) : '∞';
+    this.set(this.ammoEl, `${mag} <small>/ ${res}</small>`);
+    this.ammoEl.classList.toggle('low', mag <= 5);
+    this.reloadBar.style.visibility = reload === null ? 'hidden' : 'visible';
+    if (reload !== null) this.reloadFill.style.width = (reload * 100).toFixed(1) + '%';
+  }
+
+  stats(kills: number, shots: number, hits: number, heads: number): void {
+    const acc = shots ? Math.round((hits / shots) * 100) : 0;
+    const hs = hits ? Math.round((heads / hits) * 100) : 0;
+    this.statsText(`KILLS ${kills} · ACC ${acc}% · HS ${hs}%`);
+  }
+
+  statsText(text: string): void {
+    this.set(this.statsEl, text);
+  }
+
+  /** Per-frame: hitmarker fade, log expiry, perf readout. */
+  frame(dt: number, speed: number, net: string): void {
+    if (this.hitT > 0) {
+      this.hitT = Math.max(0, this.hitT - dt);
+      this.hitEl.style.opacity = String(this.hitT / this.hitDur);
+    }
+    let expired = false;
+    for (const l of this.logLines) if ((l.t -= dt) <= 0) expired = true;
+    if (expired) {
+      this.logLines = this.logLines.filter((l) => l.t > 0);
+      this.renderLog();
+    }
+    this.frames++;
+    this.fpsTime += dt;
+    this.worstFrame = Math.max(this.worstFrame, dt);
+    if (this.fpsTime >= 0.5) {
+      const fps = Math.round(this.frames / this.fpsTime);
+      const worst = (this.worstFrame * 1000).toFixed(1);
+      this.set(this.perfEl, `${fps} FPS · worst ${worst} ms · ${(speed * 39.37).toFixed(0)} u/s · ${net}`);
+      this.frames = 0;
+      this.fpsTime = 0;
+      this.worstFrame = 0;
+    }
+  }
+
+  private renderLog(): void {
+    this.logEl.innerHTML = this.logLines.map((l) => `<div class="${l.cls}">${l.text}</div>`).join('');
+  }
+
+  private set(el: HTMLElement, html: string): void {
+    if (this.cache.get(el) === html) return;
+    this.cache.set(el, html);
+    el.innerHTML = html;
+  }
+}

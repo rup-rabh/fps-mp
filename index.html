@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Greybox FPS Prototype</title>
+  </head>
+  <body>
+    <div id="app"></div>
+
+    <div id="hud">
+      <div id="vignette"></div>
+      <div id="dmgDir"><i></i></div>
+      <div id="crosshair"><i class="l"></i><i class="r"></i><i class="t"></i><i class="b"></i></div>
+      <div id="hitmarker"><i></i><i></i><i></i><i></i></div>
+      <div id="perf"></div>
+      <div id="stats"></div>
+      <div id="killfeed" style="display: none"></div>
+      <div id="log"></div>
+      <div id="hp" style="display: none"><span>HP</span><b>100</b></div>
+      <div id="weaponBox">
+        <div id="weaponName"></div>
+        <div id="ammo"></div>
+        <div id="reloadBar"><div></div></div>
+      </div>
+      <div id="netBanner"></div>
+      <div id="deathOverlay"><div class="big">YOU DIED</div><div id="deathBy"></div><div id="deathTimer"></div></div>
+      <div id="scoreboard"></div>
+    </div>
+
+    <div id="lobby">
+      <div class="panel">
+        <h1>GREYBOX <span>// arena</span></h1>
+        <label>Player name <input id="nameInput" maxlength="16" placeholder="Player" autocomplete="off" /></label>
+        <button id="createBtn" class="primary">CREATE ROOM</button>
+        <div id="createdPanel">
+          <div class="roomLine">Room <b id="createdCode"></b></div>
+          <div class="row2">
+            <button id="copyCreated">COPY INVITE LINK</button>
+            <button id="enterCreated" class="primary">ENTER ROOM</button>
+          </div>
+        </div>
+        <div class="joinRow">
+          <input id="codeInput" maxlength="4" placeholder="CODE" autocomplete="off" spellcheck="false" />
+          <button id="joinBtn">JOIN ROOM</button>
+        </div>
+        <button id="offlineBtn">OFFLINE PRACTICE (BOTS)</button>
+        <div id="lobbyStatus"></div>
+        <div id="lobbyError"></div>
+        <p class="note">Private rooms: up to 10 players · FFA or Team Deathmatch.</p>
+      </div>
+    </div>
+
+    <div id="menu">
+      <div class="panel">
+        <h1>GREYBOX <span>// paused</span></h1>
+        <button id="play" class="primary">RESUME</button>
+        <div id="roomPanel">
+          <div class="roomLine">Room <b id="roomCode"></b> <button id="roomCopy" class="small">COPY INVITE LINK</button></div>
+          <div class="row2">
+            <button id="modeFfa">FREE-FOR-ALL</button>
+            <button id="modeTdm">TEAM DEATHMATCH</button>
+          </div>
+          <div id="modeHint" class="note"></div>
+          <button id="switchTeam">SWITCH TEAM</button>
+        </div>
+        <label>Sensitivity <span id="sensVal"></span>
+          <input id="sens" type="range" min="0.1" max="8" step="0.05" />
+        </label>
+        <label>Volume <span id="volVal"></span>
+          <input id="vol" type="range" min="0" max="1" step="0.01" />
+        </label>
+        <label class="row"><input id="cap" type="checkbox" /> Cap at 60 FPS</label>
+        <table class="keys">
+          <tr><td>WASD</td><td>move</td><td>Mouse 1</td><td>fire</td></tr>
+          <tr><td>Shift</td><td>walk (quiet)</td><td>R</td><td>reload</td></tr>
+          <tr><td>Space</td><td>jump</td><td>1 / 2 / Q</td><td>rifle / pistol / last</td></tr>
+          <tr><td>Ctrl or C</td><td>crouch</td><td>Tab</td><td>scoreboard (hold)</td></tr>
+        </table>
+        <button id="leave">LEAVE ROOM</button>
+        <p class="note">Browsers reserve Ctrl+W (close tab) — use <b>C</b> to crouch while holding W.</p>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
