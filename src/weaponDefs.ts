@@ -1,36 +1,104 @@
-/** Weapon stats — pure data, shared by client and server (damage, fire rate validation). */
+/** Weapon stats — pure data + tiny pure helpers, shared by client and server. */
+import type { Vec3 } from './mapData';
 
-export type WeaponId = 'rifle' | 'pistol';
+export type WeaponId = 'rifle' | 'pistol' | 'knife' | 'flash' | 'awp';
+export type WeaponKind = 'gun' | 'melee' | 'grenade';
+
+/** Slot order: keys 1–5 and the scroll wheel follow this. */
+export const SLOTS: readonly WeaponId[] = ['rifle', 'pistol', 'knife', 'flash', 'awp'];
 
 export interface WeaponDef {
   id: WeaponId;
   name: string;
-  magSize: number;
+  kind: WeaponKind;
+  magSize: number; // grenades: count per life; melee: 0 (no ammo)
   reserve: number; // Infinity for the test range
-  fireInterval: number; // seconds between shots
+  fireInterval: number; // seconds between shots (knife: slash)
   automatic: boolean;
   damage: number; // body damage; head = damage * headMultiplier
   headMultiplier: number;
   range: number;
   reloadTime: number;
   deployTime: number;
-  spread: number; // radians, standing still
+  spread: number; // radians, standing still (hipfire)
+  scopedSpread: number; // radians, standing still while scoped
   moveSpread: number; // added at full run speed
   airSpread: number; // added while airborne
   recoilPitch: number; // view punch per shot (radians)
   recoilYaw: number; // random horizontal punch per shot
   recoilRecovery: number; // punch decay rate (1/s)
+  moveMult: number; // × run speed while this weapon is out
+  scopedMoveMult: number; // × run speed while scoped
+  zoomFov: readonly number[]; // right-click scope levels (vertical FOV, degrees); [] = no scope
 }
+
+const BASE = {
+  reserve: Infinity, automatic: false, headMultiplier: 2, reloadTime: 0, scopedSpread: 0,
+  moveSpread: 0, airSpread: 0, recoilPitch: 0, recoilYaw: 0, recoilRecovery: 10, zoomFov: [] as number[],
+};
 
 export const WEAPONS: Record<WeaponId, WeaponDef> = {
   rifle: {
-    id: 'rifle', name: 'AR-7 RIFLE', magSize: 30, reserve: Infinity, fireInterval: 0.1, automatic: true,
-    damage: 34, headMultiplier: 2, range: 200, reloadTime: 2.4, deployTime: 0.45,
+    ...BASE, id: 'rifle', name: 'AR-7 RIFLE', kind: 'gun', magSize: 30, fireInterval: 0.1, automatic: true,
+    damage: 34, range: 200, reloadTime: 2.4, deployTime: 0.45,
     spread: 0.0015, moveSpread: 0.035, airSpread: 0.08, recoilPitch: 0.012, recoilYaw: 0.004, recoilRecovery: 9,
+    moveMult: 0.88, scopedMoveMult: 0.88,
   },
   pistol: {
-    id: 'pistol', name: 'P-12 PISTOL', magSize: 12, reserve: Infinity, fireInterval: 0.15, automatic: false,
-    damage: 26, headMultiplier: 2, range: 120, reloadTime: 2.0, deployTime: 0.3,
+    ...BASE, id: 'pistol', name: 'P-12 PISTOL', kind: 'gun', magSize: 12, fireInterval: 0.15,
+    damage: 26, range: 120, reloadTime: 2.0, deployTime: 0.3,
     spread: 0.002, moveSpread: 0.015, airSpread: 0.06, recoilPitch: 0.02, recoilYaw: 0.002, recoilRecovery: 12,
+    moveMult: 0.96, scopedMoveMult: 0.96,
+  },
+  knife: {
+    ...BASE, id: 'knife', name: 'KNIFE', kind: 'melee', magSize: 0, fireInterval: 0.4, headMultiplier: 1,
+    damage: 40, range: 2.1, deployTime: 0.25, spread: 0, moveMult: 1, scopedMoveMult: 1,
+  },
+  flash: {
+    ...BASE, id: 'flash', name: 'FLASHBANG', kind: 'grenade', magSize: 2, reserve: 0, fireInterval: 0.9,
+    headMultiplier: 1, damage: 0, range: 0, deployTime: 0.4, spread: 0, moveMult: 0.96, scopedMoveMult: 0.96,
+  },
+  awp: {
+    ...BASE, id: 'awp', name: 'AWP SNIPER', kind: 'gun', magSize: 5, fireInterval: 1.45,
+    damage: 115, range: 300, reloadTime: 3.5, deployTime: 0.8,
+    spread: 0.06, scopedSpread: 0, moveSpread: 0.16, airSpread: 0.25,
+    recoilPitch: 0.05, recoilYaw: 0.01, recoilRecovery: 5,
+    moveMult: 0.8, scopedMoveMult: 0.4, zoomFov: [40, 15], // 1x (≈2× mag) → 2x (≈5× mag) → off
   },
 };
+
+/** Knife: left = fast slash, right = heavy stab (instant kill from behind). */
+export const KNIFE = {
+  range: 2.1,
+  slashDamage: 40,
+  slashInterval: 0.4,
+  stabDamage: 65,
+  backstabDamage: 180,
+  stabInterval: 1.0,
+  /** Backstab if the attacker is within ±45° (a 90° arc) of straight behind the victim. */
+  backArcHalf: Math.PI / 4,
+} as const;
+
+/** Is `attacker` inside the victim's back arc? Yaw 0 looks toward -Z. Horizontal only. */
+export function isBackstab(attacker: Vec3, victim: Vec3, victimYaw: number): boolean {
+  const dx = attacker[0] - victim[0], dz = attacker[2] - victim[2];
+  const len = Math.hypot(dx, dz);
+  if (len < 1e-6) return false;
+  const fx = -Math.sin(victimYaw), fz = -Math.cos(victimYaw); // victim's forward
+  return (dx * fx + dz * fz) / len <= -Math.cos(KNIFE.backArcHalf);
+}
+
+export function meleeDamage(heavy: boolean, backstab: boolean): number {
+  if (!heavy) return KNIFE.slashDamage;
+  return backstab ? KNIFE.backstabDamage : KNIFE.stabDamage;
+}
+
+export function meleeInterval(heavy: boolean): number {
+  return heavy ? KNIFE.stabInterval : KNIFE.slashInterval;
+}
+
+/** Damage for a gun / knife hit (server and offline bots use the same numbers). */
+export function hitDamage(def: WeaponDef, head: boolean, heavy = false, backstab = false): number {
+  if (def.kind === 'melee') return meleeDamage(heavy, backstab);
+  return Math.round(def.damage * (head ? def.headMultiplier : 1));
+}

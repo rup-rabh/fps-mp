@@ -1,13 +1,18 @@
-/** Offline Practice: the single-player bot arena (pauses on ESC). */
-import { MAP } from './mapData';
+/** Offline Practice: the single-player bot arena (pauses on ESC). All weapons work on bots. */
+import { MAP, type Vec3 } from './mapData';
 import { BotManager } from './bots';
 import type { Game, GameMode } from './game';
 import type { HitTarget, RayHit } from './hitscan';
 import type { ShotFired } from './weapons';
+import { hitDamage, isBackstab } from './weaponDefs';
+
+const BOT_YAW = 0; // bots face -Z (their visor side)
 
 export class OfflineMode implements GameMode {
   readonly pausesOnMenu = true;
   readonly canAct = true;
+  readonly autoDetonate = true;
+  readonly localId = '';
   private readonly bots: BotManager;
   private score = { kills: 0, shots: 0, hits: 0, heads: 0 };
 
@@ -23,27 +28,32 @@ export class OfflineMode implements GameMode {
 
   onShot(shot: ShotFired, hit: RayHit | null): void {
     const s = this.score;
-    s.shots++;
+    const melee = shot.weapon.kind === 'melee';
+    if (!melee) s.shots++;
     if (hit?.target) {
       const head = hit.target.part === 'head';
-      const damage = Math.round(shot.weapon.damage * (head ? shot.weapon.headMultiplier : 1));
+      const bot = this.bots.bots.find((b) => b.id === hit.target!.id);
+      const back = melee && shot.heavy && !!bot && isBackstab(this.game.player.pos, bot.pos, BOT_YAW);
+      const damage = hitDamage(shot.weapon, head, shot.heavy, back);
       const res = this.bots.damage(hit.target.id, damage);
       if (res) {
-        s.hits++;
-        if (head) s.heads++;
+        if (!melee) s.hits++;
+        if (head && !melee) s.heads++;
         if (res.killed) s.kills++;
         const { hud, sfx } = this.game;
-        hud.hitmarker(head, res.killed);
-        sfx.hit(head);
+        sfx.tick();
+        // Offline damage is local, so "confirmation" is immediate.
+        hud.hitmarker(res.killed ? 'kill' : head && !melee ? 'head' : 'hit');
+        if (head && !melee) sfx.hit(true);
         if (res.killed) sfx.kill();
-        hud.log(
-          `${head ? 'HEADSHOT ' : ''}${hit.target.id} −${damage}${res.killed ? ' · KILLED' : ` · ${res.health} hp`}`,
-          head ? 'head' : '',
-        );
+        const tag = back ? 'BACKSTAB ' : head && !melee ? 'HEADSHOT ' : '';
+        hud.log(`${tag}${hit.target.id} −${damage}${res.killed ? ' · KILLED' : ` · ${res.health} hp`}`, tag ? 'head' : '');
       }
     }
     this.game.hud.stats(s.kills, s.shots, s.hits, s.heads);
   }
+
+  onThrow(_origin: Vec3, _dir: Vec3): void { /* the local grenade detonates itself */ }
 
   tick(dt: number): void {
     this.bots.tick(dt);

@@ -1,18 +1,19 @@
 /**
- * Hitscan weapons: definitions, fire/reload/switch state machine (ticked at
- * 60 Hz), view punch (recoil) and a procedural box viewmodel rendered in its
- * own scene so it never clips into walls.
+ * Weapon state machine (ticked at 60 Hz): 5 slots (rifle, pistol, knife,
+ * flashbang, AWP), fire / melee / throw, reload, scope zoom, view punch.
+ * Viewmodels live in their own scene so they never clip into walls.
  */
 import * as THREE from 'three';
 import type { Vec3 } from './mapData';
-import { WEAPONS, type WeaponDef, type WeaponId } from './weaponDefs';
+import { SLOTS, WEAPONS, meleeInterval, type WeaponDef, type WeaponId } from './weaponDefs';
+import { PLAYER_CFG } from './playerController';
+import { buildViewmodel, poseViewmodel } from './viewmodels';
 
 export { WEAPONS, type WeaponDef, type WeaponId };
-import { PLAYER_CFG } from './playerController';
-
 
 export interface FireContext {
-  trigger: boolean;
+  trigger: boolean; // left mouse held
+  secondary: boolean; // right mouse held
   eye: Vec3;
   yaw: number;
   pitch: number;
@@ -25,60 +26,79 @@ export interface ShotFired {
   weapon: WeaponDef;
   origin: Vec3;
   dir: Vec3;
+  heavy: boolean; // knife stab
 }
 
 export interface WeaponEvents {
   onFire(shot: ShotFired): void;
+  onThrow(origin: Vec3, dir: Vec3): void;
   onReload(def: WeaponDef): void;
   onDryFire(): void;
   onSwitch(def: WeaponDef): void;
+  onScope(level: number): void;
 }
 
-const BASE_POS: Record<WeaponId, THREE.Vector3> = {
-  rifle: new THREE.Vector3(0.17, -0.16, -0.62),
-  pistol: new THREE.Vector3(0.13, -0.12, -0.4),
-};
+const MUZZLE_FLASH_S = 0.04;
 
 export class WeaponSystem {
   current: WeaponId = 'rifle';
   punchPitch = 0;
   punchYaw = 0;
+  /** Scope level: 0 = unscoped, n = WEAPONS[current].zoomFov[n-1]. */
+  zoom = 0;
   readonly vmScene = new THREE.Scene();
   readonly vmCamera = new THREE.PerspectiveCamera(60, 1, 0.01, 10);
 
   private last: WeaponId = 'pistol';
-  private ammo: Record<WeaponId, { mag: number; reserve: number }> = {
-    rifle: { mag: WEAPONS.rifle.magSize, reserve: WEAPONS.rifle.reserve },
-    pistol: { mag: WEAPONS.pistol.magSize, reserve: WEAPONS.pistol.reserve },
-  };
+  private ammo = {} as Record<WeaponId, { mag: number; reserve: number }>;
   private cooldown = 0;
   private reloadTimer = 0;
   private deployTimer = 0;
+  private switchBackTimer = 0; // after throwing the last grenade
   private triggerLatch = false;
-  private models: Record<WeaponId, THREE.Group>;
+  private secondaryLatch = false;
+  private readonly models = {} as Record<WeaponId, THREE.Group>;
   private flashTimer = 0;
   private kick = 0;
   private bobT = 0;
+  private swing = 0;
+  private swingDur = 1;
+  private swingHeavy = false;
 
   constructor(private readonly ev: WeaponEvents, aspect: number) {
-    this.vmCamera.aspect = aspect;
-    this.vmCamera.updateProjectionMatrix();
+    this.resize(aspect);
     this.vmScene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1.4));
     const sun = new THREE.DirectionalLight(0xffffff, 1.6);
     sun.position.set(1, 2, 1);
     this.vmScene.add(sun);
-    this.models = { rifle: buildModel('rifle'), pistol: buildModel('pistol') };
-    this.vmScene.add(this.models.rifle, this.models.pistol);
-    this.models.pistol.visible = false;
+    for (const id of SLOTS) {
+      this.models[id] = buildViewmodel(id);
+      this.models[id].visible = id === this.current;
+      this.vmScene.add(this.models[id]);
+    }
+    this.refill();
     this.deployTimer = WEAPONS.rifle.deployTime;
   }
 
   get def(): WeaponDef { return WEAPONS[this.current]; }
   get mag(): number { return this.ammo[this.current].mag; }
   get reserve(): number { return this.ammo[this.current].reserve; }
+  get flashbangs(): number { return this.ammo.flash.mag; }
+  /** Move-speed multiplier for the weapon in hand (and scope state). */
+  get moveMult(): number { return this.zoom > 0 ? this.def.scopedMoveMult : this.def.moveMult; }
+  /** Scoped camera FOV, or null when unscoped. */
+  get fov(): number | null { return this.zoom > 0 ? this.def.zoomFov[this.zoom - 1] ?? null : null; }
   /** 0..1 reload progress, or null when not reloading. */
   get reloadProgress(): number | null {
     return this.reloadTimer > 0 ? 1 - this.reloadTimer / this.def.reloadTime : null;
+  }
+  /** HUD ammo text. */
+  get ammoLabel(): { text: string; low: boolean } {
+    const d = this.def;
+    if (d.kind === 'melee') return { text: '—', low: false };
+    if (d.kind === 'grenade') return { text: `× ${this.mag}`, low: this.mag === 0 };
+    const res = Number.isFinite(this.reserve) ? String(this.reserve) : '∞';
+    return { text: `${this.mag} <small>/ ${res}</small>`, low: this.mag <= Math.min(5, d.magSize / 5) };
   }
 
   resize(aspect: number): void {
@@ -87,32 +107,42 @@ export class WeaponSystem {
   }
 
   switchTo(id: WeaponId): void {
-    if (id === this.current) return;
+    if (id === this.current || (id === 'flash' && this.ammo.flash.mag <= 0)) return;
+    this.setZoom(0);
     this.last = this.current;
     this.current = id;
-    this.reloadTimer = 0; // switching cancels reload
+    this.reloadTimer = this.swing = this.switchBackTimer = 0; // switching cancels reload
     this.deployTimer = this.def.deployTime;
     this.cooldown = 0;
-    this.models.rifle.visible = id === 'rifle';
-    this.models.pistol.visible = id === 'pistol';
+    for (const s of SLOTS) this.models[s].visible = s === id;
     this.ev.onSwitch(this.def);
   }
 
   toggleLast(): void { this.switchTo(this.last); }
 
-  /** Fresh loadout on (re)spawn: full mags, rifle out, no recoil. */
-  reset(): void {
-    for (const id of Object.keys(this.ammo) as WeaponId[]) {
-      this.ammo[id] = { mag: WEAPONS[id].magSize, reserve: WEAPONS[id].reserve };
+  /** Scroll wheel: next / previous slot (skips an empty flashbang slot). */
+  cycle(step: 1 | -1): void {
+    let i = SLOTS.indexOf(this.current);
+    for (let n = 0; n < SLOTS.length; n++) {
+      i = (i + step + SLOTS.length) % SLOTS.length;
+      if (SLOTS[i] !== 'flash' || this.ammo.flash.mag > 0) return this.switchTo(SLOTS[i]);
     }
+  }
+
+  /** Fresh loadout on (re)spawn: full mags, 2 flashbangs, rifle out, no recoil / scope. */
+  reset(): void {
+    this.refill();
     if (this.current !== 'rifle') this.switchTo('rifle');
-    this.reloadTimer = this.cooldown = this.punchPitch = this.punchYaw = 0;
+    this.last = 'pistol';
+    this.setZoom(0);
+    this.reloadTimer = this.cooldown = this.punchPitch = this.punchYaw = this.swing = this.switchBackTimer = 0;
     this.deployTimer = this.def.deployTime;
   }
 
   reload(): void {
     const a = this.ammo[this.current];
-    if (this.reloadTimer > 0 || a.mag >= this.def.magSize || a.reserve <= 0) return;
+    if (this.def.kind !== 'gun' || this.reloadTimer > 0 || a.mag >= this.def.magSize || a.reserve <= 0) return;
+    this.setZoom(0);
     this.reloadTimer = this.def.reloadTime;
     this.ev.onReload(this.def);
   }
@@ -123,28 +153,85 @@ export class WeaponSystem {
     const decay = Math.exp(-def.recoilRecovery * dt);
     this.punchPitch *= decay;
     this.punchYaw *= decay;
-
     if (this.deployTimer > 0) this.deployTimer -= dt;
     if (this.reloadTimer > 0) {
       this.reloadTimer -= dt;
       if (this.reloadTimer <= 0) this.finishReload();
     }
-
+    if (this.switchBackTimer > 0 && (this.switchBackTimer -= dt) <= 0) {
+      this.switchTo(this.last === 'flash' ? 'rifle' : this.last);
+      return;
+    }
     if (!ctx.trigger) this.triggerLatch = false;
+    const secPressed = ctx.secondary && !this.secondaryLatch;
+    this.secondaryLatch = ctx.secondary;
     this.cooldown -= dt;
-    const wantsFire = ctx.trigger && (def.automatic || !this.triggerLatch);
-    if (wantsFire && this.cooldown <= 1e-6 && this.deployTimer <= 0 && this.reloadTimer <= 0) {
-      if (this.mag <= 0) {
-        this.triggerLatch = true;
-        this.ev.onDryFire();
-        this.reload();
-      } else {
-        this.fire(ctx);
-        // Carry sub-tick remainder only from >= 0, so tick 0 → 6 → 12 for a 0.1 s interval.
-        this.cooldown = Math.max(this.cooldown, 0) + def.fireInterval;
+    const ready = this.cooldown <= 1e-6 && this.deployTimer <= 0 && this.reloadTimer <= 0 && this.switchBackTimer <= 0;
+
+    if (def.kind === 'gun') {
+      if (secPressed && def.zoomFov.length && this.reloadTimer <= 0) this.setZoom((this.zoom + 1) % (def.zoomFov.length + 1));
+      const wantsFire = ctx.trigger && (def.automatic || !this.triggerLatch);
+      if (wantsFire && ready) {
+        if (this.mag <= 0) {
+          this.triggerLatch = true;
+          this.ev.onDryFire();
+          this.reload();
+        } else {
+          this.fireGun(ctx);
+          // Carry sub-tick remainder only from >= 0, so tick 0 → 6 → 12 for a 0.1 s interval.
+          this.cooldown = Math.max(this.cooldown, 0) + def.fireInterval;
+        }
       }
+    } else if (def.kind === 'melee') {
+      if (ready && (ctx.trigger || ctx.secondary)) {
+        const heavy = !ctx.trigger; // left wins if both are held
+        this.cooldown = meleeInterval(heavy);
+        this.startSwing(heavy ? 0.35 : 0.25, heavy);
+        this.ev.onFire({ weapon: def, origin: [...ctx.eye], dir: aim(ctx.yaw, ctx.pitch), heavy });
+      }
+    } else if (ctx.trigger && !this.triggerLatch && ready && this.mag > 0) {
+      this.triggerLatch = true;
+      this.ammo.flash.mag--;
+      this.cooldown = def.fireInterval;
+      this.startSwing(0.3, true);
+      this.ev.onThrow([...ctx.eye], aim(ctx.yaw, ctx.pitch));
+      if (this.mag <= 0) this.switchBackTimer = 0.35;
+      else this.deployTimer = def.deployTime + 0.3;
     }
     if (this.cooldown < 0) this.cooldown = 0;
+  }
+
+  /** Per-frame viewmodel animation (kick, bob, reload dip, swing, muzzle flash). */
+  animate(dt: number, speed: number, onGround: boolean): void {
+    const def = this.def;
+    this.kick *= Math.exp(-dt * 16);
+    this.flashTimer -= dt;
+    this.swing = Math.max(0, this.swing - dt / this.swingDur);
+    const moveAmt = onGround ? Math.min(speed / PLAYER_CFG.runSpeed, 1) : 0;
+    this.bobT += dt * (4 + 6 * moveAmt) * (moveAmt > 0.05 ? 1 : 0.25);
+    let dip = 0;
+    if (this.reloadTimer > 0) dip = Math.sin((1 - this.reloadTimer / def.reloadTime) * Math.PI);
+    if (this.deployTimer > 0 && this.swing <= 0) dip = Math.max(dip, Math.min(1, this.deployTimer / def.deployTime));
+    poseViewmodel(this.models[this.current], this.current, {
+      bobT: this.bobT, moveAmt, kick: this.kick, dip, swing: this.swing, heavy: this.swingHeavy,
+      flash: this.flashTimer > 0,
+    });
+  }
+
+  private refill(): void {
+    for (const id of SLOTS) this.ammo[id] = { mag: WEAPONS[id].magSize, reserve: WEAPONS[id].reserve };
+  }
+
+  private setZoom(level: number): void {
+    if (level === this.zoom) return;
+    this.zoom = level;
+    this.ev.onScope(level);
+  }
+
+  private startSwing(dur: number, heavy: boolean): void {
+    this.swing = 1;
+    this.swingDur = dur;
+    this.swingHeavy = heavy;
   }
 
   private finishReload(): void {
@@ -155,107 +242,29 @@ export class WeaponSystem {
     this.reloadTimer = 0;
   }
 
-  private fire(ctx: FireContext): void {
+  private fireGun(ctx: FireContext): void {
     const def = this.def;
     this.ammo[this.current].mag--;
     this.triggerLatch = true;
-
     // Inaccuracy: first shot standing still is near-perfect; running/jumping is punished.
     const runFrac = Math.min(Math.max((ctx.speed - PLAYER_CFG.walkSpeed * 0.5) / (PLAYER_CFG.runSpeed - PLAYER_CFG.walkSpeed * 0.5), 0), 1);
-    let spread = def.spread + def.moveSpread * runFrac + (ctx.onGround ? 0 : def.airSpread);
+    const moving = def.zoomFov.length ? Math.min(ctx.speed / 1.2, 1) : runFrac; // snipers: any real movement hurts
+    let spread = (this.zoom > 0 ? def.scopedSpread : def.spread) + def.moveSpread * moving + (ctx.onGround ? 0 : def.airSpread);
     if (ctx.crouched) spread *= 0.6;
     const r = spread * Math.sqrt(Math.random());
     const a = Math.random() * Math.PI * 2;
-
     // Aim = view + current punch (crosshair stays truthful), then add punch for the next shot.
-    const yaw = ctx.yaw + this.punchYaw + Math.cos(a) * r;
-    const pitch = ctx.pitch + this.punchPitch + Math.sin(a) * r;
-    const cp = Math.cos(pitch);
-    const dir: Vec3 = [-Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp];
-
+    const dir = aim(ctx.yaw + this.punchYaw + Math.cos(a) * r, ctx.pitch + this.punchPitch + Math.sin(a) * r);
     this.punchPitch += def.recoilPitch;
     this.punchYaw += (Math.random() * 2 - 1) * def.recoilYaw;
     this.kick = 1;
-    this.flashTimer = 0.045;
-    this.ev.onFire({ weapon: def, origin: [ctx.eye[0], ctx.eye[1], ctx.eye[2]], dir });
-  }
-
-  /** Per-frame viewmodel animation (kick, bob, reload dip, muzzle flash). */
-  animate(dt: number, speed: number, onGround: boolean): void {
-    const def = this.def;
-    this.kick *= Math.exp(-dt * 16);
-    this.flashTimer -= dt;
-    const moveAmt = onGround ? Math.min(speed / PLAYER_CFG.runSpeed, 1) : 0;
-    this.bobT += dt * (4 + 6 * moveAmt) * (moveAmt > 0.05 ? 1 : 0.25);
-
-    let dip = 0;
-    if (this.reloadTimer > 0) dip = Math.sin((1 - this.reloadTimer / def.reloadTime) * Math.PI);
-    if (this.deployTimer > 0) dip = Math.max(dip, this.deployTimer / def.deployTime);
-
-    const g = this.models[this.current];
-    const base = BASE_POS[this.current];
-    const breathe = 0.002 + 0.012 * moveAmt;
-    g.position.set(
-      base.x + Math.sin(this.bobT) * breathe,
-      base.y - Math.abs(Math.cos(this.bobT)) * breathe - dip * 0.22,
-      base.z + this.kick * 0.05,
-    );
-    g.rotation.set(this.kick * 0.1 - dip * 0.5, 0, dip * 0.35);
-
-    const flash = g.userData.flash as THREE.Object3D;
-    flash.visible = this.flashTimer > 0;
-    if (flash.visible) flash.rotation.z = Math.random() * Math.PI;
+    this.flashTimer = MUZZLE_FLASH_S;
+    this.ev.onFire({ weapon: def, origin: [ctx.eye[0], ctx.eye[1], ctx.eye[2]], dir, heavy: false });
+    if (def.zoomFov.length) this.setZoom(0); // bolt action: firing unscopes
   }
 }
 
-let mats: { dark: THREE.Material; mid: THREE.Material; tan: THREE.Material; flash: THREE.Material } | null = null;
-
-function buildModel(id: WeaponId): THREE.Group {
-  mats ??= {
-    dark: new THREE.MeshLambertMaterial({ color: 0x26282c }),
-    mid: new THREE.MeshLambertMaterial({ color: 0x55585e }),
-    tan: new THREE.MeshLambertMaterial({ color: 0x8a6a45 }),
-    flash: new THREE.MeshBasicMaterial({
-      color: 0xffcc66, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending,
-      depthWrite: false, side: THREE.DoubleSide,
-    }),
-  };
-  const m = mats;
-  const g = new THREE.Group();
-  const add = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material, rx = 0) => {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-    mesh.position.set(x, y, z);
-    mesh.rotation.x = rx;
-    g.add(mesh);
-  };
-  let muzzleZ: number;
-  if (id === 'rifle') {
-    add(0.07, 0.09, 0.42, 0, 0, 0, m.dark); // receiver
-    add(0.03, 0.03, 0.3, 0, 0.015, -0.36, m.mid); // barrel
-    add(0.055, 0.055, 0.18, 0, 0.005, -0.27, m.tan); // handguard
-    add(0.045, 0.16, 0.07, 0, -0.11, -0.05, m.mid, 0.25); // magazine
-    add(0.04, 0.11, 0.05, 0, -0.09, 0.12, m.dark, -0.3); // grip
-    add(0.06, 0.08, 0.18, 0, -0.01, 0.29, m.tan); // stock
-    add(0.015, 0.035, 0.04, 0, 0.06, -0.06, m.mid); // sight
-    muzzleZ = -0.52;
-  } else {
-    add(0.045, 0.06, 0.2, 0, 0, 0, m.mid); // slide
-    add(0.04, 0.12, 0.06, 0, -0.08, 0.06, m.dark, -0.25); // grip
-    add(0.012, 0.015, 0.012, 0, 0.037, -0.09, m.dark); // front sight
-    muzzleZ = -0.11;
-  }
-  const flash = new THREE.Group();
-  const plane = new THREE.PlaneGeometry(0.16, 0.16);
-  const p1 = new THREE.Mesh(plane, m.flash);
-  const p2 = new THREE.Mesh(plane, m.flash);
-  p2.rotation.y = Math.PI / 2;
-  const p3 = new THREE.Mesh(plane, m.flash);
-  p3.rotation.x = Math.PI / 2;
-  flash.add(p1, p2, p3);
-  flash.position.set(0, 0.015, muzzleZ);
-  flash.visible = false;
-  g.add(flash);
-  g.userData.flash = flash;
-  g.position.copy(BASE_POS[id]);
-  return g;
+function aim(yaw: number, pitch: number): Vec3 {
+  const cp = Math.cos(pitch);
+  return [-Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp];
 }

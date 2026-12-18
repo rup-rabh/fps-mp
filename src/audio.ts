@@ -9,6 +9,7 @@ export class Sfx {
   private master: GainNode | null = null;
   private noise: AudioBuffer | null = null;
   private volume = 0.5;
+  private ringOsc: OscillatorNode | null = null;
 
   unlock(): void {
     if (!this.ctx) {
@@ -37,7 +38,13 @@ export class Sfx {
     if (t === null || gain < 0.02) return;
     const v = 0.9 + Math.random() * 0.2; // slight per-shot variation
     const dull = 0.35 + 0.65 * gain;
-    if (id === 'rifle') {
+    if (id === 'knife') return this.swish(false, gain);
+    if (id === 'awp') {
+      this.noiseBurst(t, 0.45, 'lowpass', 3800 * v * dull, 300, 0.6, 1.0 * gain);
+      this.noiseBurst(t, 0.05, 'highpass', 2000, 2000, 0.5, 0.5 * gain * gain); // supersonic crack
+      this.tone(t, 'sine', 95 * v, 30, 0.3, 1.0 * gain); // boom
+      this.bolt(gain, 0.45);
+    } else if (id === 'rifle') {
       this.noiseBurst(t, 0.18, 'lowpass', 5000 * v * dull, 700, 0.7, 0.9 * gain);
       this.noiseBurst(t, 0.035, 'highpass', 2500, 2500, 0.5, 0.35 * gain * gain); // crack
       this.tone(t, 'sine', 150 * v, 40, 0.12, 0.9 * gain); // thump
@@ -45,6 +52,82 @@ export class Sfx {
       this.noiseBurst(t, 0.11, 'bandpass', 2600 * v * dull, 1000, 0.8, 1.0 * gain);
       this.tone(t, 'triangle', 230 * v, 80, 0.07, 0.6 * gain);
     }
+  }
+
+  /** Bolt-action cycle: lift, pull, push, lock. */
+  bolt(gain = 1, delay = 0): void {
+    const t = this.now();
+    if (t === null || gain < 0.05) return;
+    const b = t + delay;
+    this.click(b, 1600, gain);
+    this.noiseBurst(b + 0.09, 0.09, 'bandpass', 900, 1500, 3, 0.35 * gain);
+    this.noiseBurst(b + 0.24, 0.08, 'bandpass', 1500, 900, 3, 0.35 * gain);
+    this.click(b + 0.33, 2600, gain);
+  }
+
+  /** Predicted local hit: tiny crisp tick (instant, before the server confirms). */
+  tick(): void {
+    const t = this.now();
+    if (t !== null) this.tone(t, 'square', 2400, 2200, 0.018, 0.07);
+  }
+
+  /** Knife: air swish (slash is quick and high, stab is lower and heavier). */
+  swish(heavy: boolean, gain = 1): void {
+    const t = this.now();
+    if (t === null || gain < 0.05) return;
+    this.noiseBurst(t, heavy ? 0.2 : 0.13, 'bandpass', heavy ? 900 : 1800, heavy ? 2200 : 4200, 1.4, 0.5 * gain);
+  }
+
+  knifeHit(): void {
+    const t = this.now();
+    if (t === null) return;
+    this.tone(t, 'sine', 180, 70, 0.1, 0.6);
+    this.noiseBurst(t, 0.06, 'lowpass', 1500, 400, 1, 0.5);
+  }
+
+  throwGrenade(): void {
+    const t = this.now();
+    if (t === null) return;
+    this.click(t, 3400); // spoon
+    this.noiseBurst(t + 0.05, 0.18, 'bandpass', 700, 1600, 1.2, 0.3);
+  }
+
+  bounce(gain = 1): void {
+    const t = this.now();
+    if (t !== null && gain > 0.05) this.tone(t, 'triangle', 2100, 1700, 0.05, 0.18 * gain);
+  }
+
+  /** Flashbang detonation: sharp bang, duller with distance. */
+  bang(gain = 1): void {
+    const t = this.now();
+    if (t === null || gain < 0.02) return;
+    this.noiseBurst(t, 0.5, 'lowpass', 2000 + 6000 * gain, 250, 0.5, 1.2 * gain);
+    this.tone(t, 'sine', 70, 35, 0.35, 0.9 * gain);
+  }
+
+  /** Blinded: high-pitched tinnitus ring that fades out over `dur` seconds. */
+  ring(dur: number, gain = 1): void {
+    const t = this.now();
+    if (t === null || dur <= 0) return;
+    this.stopRing();
+    const osc = this.ctx!.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(3600, t);
+    osc.frequency.linearRampToValueAtTime(3300, t + dur);
+    const g = this.ctx!.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.16 * gain, t + 0.05);
+    g.gain.setValueAtTime(0.16 * gain, t + dur * 0.4);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(g).connect(this.master!);
+    osc.start(t);
+    osc.stop(t + dur + 0.05);
+    this.ringOsc = osc;
+  }
+
+  stopRing(): void {
+    try { this.ringOsc?.stop(); } catch { /* already stopped */ }
+    this.ringOsc = null;
   }
 
   /** Taking damage: low body thud. */
@@ -95,8 +178,8 @@ export class Sfx {
     return this.ctx && this.master ? this.ctx.currentTime : null;
   }
 
-  private click(t: number, freq: number): void {
-    this.noiseBurst(t, 0.03, 'bandpass', freq, freq, 4, 0.5);
+  private click(t: number, freq: number, gain = 1): void {
+    this.noiseBurst(t, 0.03, 'bandpass', freq, freq, 4, 0.5 * gain);
   }
 
   private noiseBurst(

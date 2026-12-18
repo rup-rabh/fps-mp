@@ -6,12 +6,13 @@ import type { MoveInput } from './playerController';
 
 const GAME_KEYS = new Set([
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ShiftLeft', 'ShiftRight',
-  'ControlLeft', 'ControlRight', 'KeyC', 'KeyR', 'KeyQ', 'Digit1', 'Digit2', 'Tab',
+  'ControlLeft', 'ControlRight', 'KeyC', 'KeyR', 'KeyQ', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Tab',
 ]);
 
 export class Input {
   locked = false;
   mouseDown = false;
+  rightDown = false;
   onPress: ((code: string) => void) | null = null;
   onLockChange: ((locked: boolean) => void) | null = null;
   private keys = new Set<string>();
@@ -32,8 +33,18 @@ export class Input {
       this.dx += e.movementX;
       this.dy += e.movementY;
     });
-    addEventListener('mousedown', (e) => { if (this.locked && e.button === 0) this.mouseDown = true; });
-    addEventListener('mouseup', (e) => { if (e.button === 0) this.mouseDown = false; });
+    addEventListener('mousedown', (e) => {
+      if (!this.locked) return;
+      if (e.button === 0) this.mouseDown = true;
+      if (e.button === 2) this.rightDown = true;
+    });
+    addEventListener('mouseup', (e) => {
+      if (e.button === 0) this.mouseDown = false;
+      if (e.button === 2) this.rightDown = false;
+    });
+    addEventListener('wheel', (e) => {
+      if (this.locked && e.deltaY !== 0) this.onPress?.(e.deltaY > 0 ? 'WheelDown' : 'WheelUp');
+    }, { passive: true });
     addEventListener('contextmenu', (e) => { if (this.locked) e.preventDefault(); });
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === this.target;
@@ -58,7 +69,7 @@ export class Input {
 
   clear(): void {
     this.keys.clear();
-    this.mouseDown = false;
+    this.mouseDown = this.rightDown = false;
     this.dx = this.dy = 0;
   }
 

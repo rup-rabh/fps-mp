@@ -5,6 +5,7 @@
  */
 import type { Game, GameMode } from './game';
 import type { HitTarget, RayHit } from './hitscan';
+import type { Vec3 } from './mapData';
 import type { ShotFired } from './weapons';
 import { WEAPONS } from './weaponDefs';
 import { RoomNetwork, type NetworkInterface } from './networkInterface';
@@ -12,7 +13,7 @@ import { RemotePlayers } from './remotePlayers';
 import { MultiHud } from './hudMulti';
 import { WAKING_TEXT } from './lobby';
 import {
-  INTERP_DELAY_MS, MAX_HP, RESPAWN_MS, SEND_HZ,
+  INTERP_DELAY_MS, MAX_HP, RESPAWN_MS, SEND_HZ, isVec3,
   type MatchMode, type RosterEntry, type ServerMsg, type SpawnInfo, type Team,
 } from './protocol';
 
@@ -20,6 +21,7 @@ const TICKS_PER_SEND = Math.round(60 / SEND_HZ); // 3 at 20 Hz
 
 export class OnlineMode implements GameMode {
   readonly pausesOnMenu = false;
+  readonly autoDetonate = false;
   localId = '';
   hostId = '';
   matchMode: MatchMode = 'ffa';
@@ -74,9 +76,18 @@ export class OnlineMode implements GameMode {
   onShot(shot: ShotFired, hit: RayHit | null): void {
     const target = hit?.target;
     this.net.send({
-      t: 'shot', o: shot.origin, d: shot.dir, w: shot.weapon.id,
+      t: 'shot', o: shot.origin, d: shot.dir, w: shot.weapon.id, h: shot.heavy ? 1 : undefined,
       hit: target ? { id: target.id, part: target.part } : undefined,
     });
+    // Instant feedback against what we SEE (masks ping). The server still decides damage.
+    if (target) {
+      this.game.hud.hitmarker('predict');
+      this.game.sfx.tick();
+    }
+  }
+
+  onThrow(origin: Vec3, dir: Vec3): void {
+    this.net.send({ t: 'throw', o: origin, d: dir });
   }
 
   tick(_dt: number): void {
@@ -133,16 +144,26 @@ export class OnlineMode implements GameMode {
         return;
       }
       case 'shot': {
-        const pos = this.remotes.position(m.id);
-        const me = this.game.player.pos;
-        const dist = pos ? Math.hypot(pos[0] - me[0], pos[2] - me[2]) : 30;
-        this.game.sfx.gunshot(m.w, 1 / (1 + dist / 12));
+        const gain = this.game.falloff(this.remotes.position(m.id) ?? m.o, 12);
+        if (m.w === 'knife') return this.game.sfx.swish(m.h === 1, gain);
+        this.game.sfx.gunshot(m.w, gain);
+        this.remotes.fired(m.id);
+        if (isVec3(m.e)) this.game.remoteTracer(this.remotes.muzzle(m.id) ?? m.o, m.e);
         return;
       }
+      case 'throw':
+        if (m.id !== this.localId && isVec3(m.o) && isVec3(m.d)) this.game.grenades.spawn(m.id, m.o, m.d, false);
+        return;
+      case 'flash':
+        if (!isVec3(m.p)) return;
+        this.game.grenades.detonated(m.id);
+        this.game.detonate(m.p);
+        return;
       case 'hit':
         if (m.shooter === this.localId) {
-          this.game.hud.hitmarker(m.head, m.hp <= 0);
-          this.game.sfx.hit(m.head);
+          // Server confirmation: bright red on kill, red + dink on headshot.
+          this.game.hud.hitmarker(m.hp <= 0 ? 'kill' : m.head ? 'head' : 'hit');
+          if (m.head) this.game.sfx.hit(true);
         }
         if (m.target === this.localId) {
           this.mhud.health(m.hp);

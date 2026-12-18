@@ -7,43 +7,16 @@
 
 /** Transport-agnostic socket handle (the Node `ws` server adapts to this). */
 export interface Connection { readonly id: string; send(data: string): void; close(code: number, reason: string): void }
-import { MAP, type SpawnPoint, type Vec3 } from '../src/mapData';
-import { castRay, rayBox, type HitPart } from '../src/hitscan';
-import { hitboxesFor } from '../src/hitboxes';
-import { WEAPONS, type WeaponId } from '../src/weaponDefs';
+import { MAP, type SpawnPoint } from '../src/mapData';
+import { WEAPONS } from '../src/weaponDefs';
 import { PLAYER_CFG } from '../src/playerController';
 import {
   MAX_HP, MAX_PLAYERS, RESPAWN_MS, SNAPSHOT_HZ, decode, encode, isVec3, sanitizeName,
   type ClientMsg, type MatchMode, type RosterEntry, type ServerMsg, type SnapPlayer, type Team,
 } from '../src/protocol';
+import { FlashQueue, HISTORY_MS, chooseSpawn, minShotGap, resolveHit, shotEnd, type Player } from './combat';
 
-const HISTORY_MS = 600; // how far back a shot may be validated (≈ RTT + interp delay)
-const HIT_TOLERANCE = 0.25; // hitbox inflation (m) for interpolation / timing error
 const MAX_ORIGIN_ERROR = 1.5; // shot origin vs last known eye position (m)
-
-interface Sample { t: number; p: Vec3; c: boolean }
-
-interface Player {
-  conn: Connection;
-  id: string;
-  name: string;
-  team: Team;
-  hp: number;
-  alive: boolean;
-  life: number;
-  kills: number;
-  deaths: number;
-  ping: number;
-  p: Vec3;
-  yaw: number;
-  pitch: number;
-  c: boolean;
-  w: WeaponId;
-  history: Sample[];
-  respawnAt: number;
-  lastShot: number;
-  stateAt: number; // server receive time of p (snapshot sample timestamp)
-}
 
 export class GameRoom {
   private players = new Map<string, Player>();
@@ -52,6 +25,7 @@ export class GameRoom {
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastRoster = 0;
   private readonly conns = new Set<Connection>();
+  private readonly flashes = new FlashQueue();
 
   /** `onEmpty` fires once the last socket closes; the owner then drops the room. */
   constructor(readonly code: string, private readonly onEmpty: (room: GameRoom) => void) {}
@@ -71,6 +45,7 @@ export class GameRoom {
     switch (m.t) {
       case 'state': return this.onState(p, m);
       case 'shot': return this.onShot(p, m);
+      case 'throw': return this.onThrow(p, m);
       case 'ping':
         if (typeof m.rtt === 'number') p.ping = Math.max(0, Math.min(9999, Math.round(m.rtt)));
         return this.send(conn, { t: 'pong', ts: m.ts });
@@ -98,6 +73,7 @@ export class GameRoom {
     this.timer = null;
     this.players.clear();
     this.conns.clear();
+    this.flashes.clear();
     this.onEmpty(this);
   }
 
@@ -115,7 +91,7 @@ export class GameRoom {
     const p: Player = {
       conn, id: conn.id, name: sanitizeName(rawName), team, hp: MAX_HP, alive: true, life: 1,
       kills: existing?.kills ?? 0, deaths: existing?.deaths ?? 0, ping: 0,
-      p: [0, 0, 0], yaw: 0, pitch: 0, c: false, w: 'rifle', history: [], respawnAt: 0, lastShot: 0, stateAt: 0,
+      p: [0, 0, 0], yaw: 0, pitch: 0, c: false, w: 'rifle', history: [], respawnAt: 0, lastShot: 0, lastThrow: 0, flashes: WEAPONS.flash.magSize, stateAt: 0,
     };
     this.players.set(p.id, p);
     if (!this.hostId || !this.players.has(this.hostId)) this.hostId = p.id;
@@ -168,32 +144,35 @@ export class GameRoom {
     while (p.history.length && p.history[0].t < now - HISTORY_MS) p.history.shift();
   }
 
+  private originOk(s: Player, o: [number, number, number]): boolean {
+    const eyeY = s.p[1] + (s.c ? PLAYER_CFG.crouchEye : PLAYER_CFG.standEye);
+    return Math.hypot(o[0] - s.p[0], o[1] - eyeY, o[2] - s.p[2]) <= MAX_ORIGIN_ERROR;
+  }
+
   private onShot(s: Player, m: Extract<ClientMsg, { t: 'shot' }>): void {
     const def = WEAPONS[m.w];
-    if (!s.alive || !def || !isVec3(m.o) || !isVec3(m.d)) return;
+    if (!s.alive || !def || def.kind === 'grenade' || !isVec3(m.o) || !isVec3(m.d)) return;
     const len = Math.hypot(m.d[0], m.d[1], m.d[2]);
     if (len < 0.5 || len > 1.5) return;
-    const d: Vec3 = [m.d[0] / len, m.d[1] / len, m.d[2] / len];
+    const d: [number, number, number] = [m.d[0] / len, m.d[1] / len, m.d[2] / len];
+    const heavy = def.kind === 'melee' && m.h === 1;
     const now = Date.now();
-    if (now - s.lastShot < def.fireInterval * 1000 * 0.5) return; // allow network clumping
+    if (now - s.lastShot < minShotGap(def, heavy)) return;
     s.lastShot = now;
-    const eyeY = s.p[1] + (s.c ? PLAYER_CFG.crouchEye : PLAYER_CFG.standEye);
-    if (Math.hypot(m.o[0] - s.p[0], m.o[1] - eyeY, m.o[2] - s.p[2]) > MAX_ORIGIN_ERROR) return;
+    if (!this.originOk(s, m.o)) return;
 
-    const shot = encode({ t: 'shot', id: s.id, o: m.o, d, w: def.id } satisfies ServerMsg);
+    const t = m.hit ? this.players.get(m.hit.id) : undefined;
+    const valid = t && t.alive && t.id !== s.id && !(this.mode === 'tdm' && t.team === s.team);
+    const res = valid ? resolveHit(s, t, m.o, d, def, m.hit!.part === 'head' ? 'head' : 'body', heavy) : null;
+
+    const e = shotEnd(m.o, d, def.range, res?.t ?? null);
+    const shot = encode({ t: 'shot', id: s.id, o: m.o, d, w: def.id, e, h: heavy ? 1 : undefined } satisfies ServerMsg);
     for (const p of this.players.values()) if (p !== s) p.conn.send(shot);
-    if (!m.hit) return;
+    if (!t || !res) return;
 
-    const t = this.players.get(m.hit.id);
-    if (!t || !t.alive || t.id === s.id) return;
-    if (this.mode === 'tdm' && t.team === s.team) return;
-    const part = this.validateHit(m.o, d, def.range, t, m.hit.part === 'head' ? 'head' : 'body');
-    if (!part) return;
-
-    const head = part === 'head';
-    const dmg = Math.round(def.damage * (head ? def.headMultiplier : 1));
-    t.hp = Math.max(0, t.hp - dmg);
-    this.broadcastMsg({ t: 'hit', shooter: s.id, target: t.id, dmg, head, hp: t.hp, from: m.o });
+    const head = res.part === 'head' && def.kind !== 'melee';
+    t.hp = Math.max(0, t.hp - res.dmg);
+    this.broadcastMsg({ t: 'hit', shooter: s.id, target: t.id, dmg: res.dmg, head, hp: t.hp, from: m.o });
     if (t.hp <= 0) {
       this.kill(t);
       s.kills++;
@@ -202,21 +181,18 @@ export class GameRoom {
     }
   }
 
-  /** Re-cast the shot against the target's recent positions; returns confirmed part or null. */
-  private validateHit(o: Vec3, d: Vec3, range: number, t: Player, claimed: HitPart): HitPart | null {
-    const wall = castRay(o, d, range, MAP.boxes, []);
-    const maxT = wall ? wall.t : range;
-    const samples: Sample[] = t.history.length ? t.history : [{ t: Date.now(), p: t.p, c: t.c }];
-    let best: HitPart | null = null;
-    for (const s of samples) {
-      for (const hb of hitboxesFor(t.id, s.p, s.c, HIT_TOLERANCE)) {
-        const h = rayBox(o, d, hb.min, hb.max);
-        if (!h || h.t > maxT) continue;
-        if (hb.part === claimed) return claimed;
-        best ??= hb.part;
-      }
-    }
-    return best;
+  /** Flashbang: 2 per life, rate-limited; landing spot simulated now, detonation broadcast in tick(). */
+  private onThrow(s: Player, m: Extract<ClientMsg, { t: 'throw' }>): void {
+    if (!s.alive || s.flashes <= 0 || !isVec3(m.o) || !isVec3(m.d)) return;
+    const len = Math.hypot(m.d[0], m.d[1], m.d[2]);
+    const now = Date.now();
+    if (len < 0.5 || len > 1.5 || now - s.lastThrow < WEAPONS.flash.fireInterval * 500 || !this.originOk(s, m.o)) return;
+    s.lastThrow = now;
+    s.flashes--;
+    const d: [number, number, number] = [m.d[0] / len, m.d[1] / len, m.d[2] / len];
+    this.flashes.add(s.id, m.o, d, now);
+    const msg = encode({ t: 'throw', id: s.id, o: m.o, d } satisfies ServerMsg);
+    for (const p of this.players.values()) if (p !== s) p.conn.send(msg);
   }
 
   private kill(p: Player): void {
@@ -230,6 +206,7 @@ export class GameRoom {
     p.alive = true;
     p.hp = MAX_HP;
     p.life++;
+    p.flashes = WEAPONS.flash.magSize;
     p.history = [];
     this.placeAtSpawn(p);
     this.broadcastMsg({ t: 'spawn', id: p.id, spawn: { p: p.p, yaw: p.yaw, life: p.life }, hp: p.hp });
@@ -238,18 +215,10 @@ export class GameRoom {
   /** Spawn point that maximizes distance to the nearest living enemy. */
   private placeAtSpawn(p: Player): void {
     const pool: SpawnPoint[] = this.mode === 'tdm' ? MAP.teamSpawns[p.team] : MAP.ffaSpawns;
-    const enemies = [...this.players.values()].filter(
-      (o) => o !== p && o.alive && (this.mode === 'ffa' || o.team !== p.team),
-    );
-    let best = pool[Math.floor(Math.random() * pool.length)];
-    let bestScore = -1;
-    if (enemies.length) {
-      for (const s of pool) {
-        let near = Infinity;
-        for (const e of enemies) near = Math.min(near, Math.hypot(s.pos[0] - e.p[0], s.pos[2] - e.p[2]));
-        if (near > bestScore) { bestScore = near; best = s; }
-      }
-    }
+    const enemies = [...this.players.values()]
+      .filter((o) => o !== p && o.alive && (this.mode === 'ffa' || o.team !== p.team))
+      .map((o) => o.p);
+    const best = chooseSpawn(pool, enemies);
     p.p = [...best.pos];
     p.yaw = best.yaw;
     p.stateAt = Date.now();
@@ -263,6 +232,7 @@ export class GameRoom {
       snap.push({ id: p.id, p: p.p, y: p.yaw, x: p.pitch, c: p.c ? 1 : 0, w: p.w, a: p.alive ? 1 : 0, t: p.stateAt || now });
     }
     this.broadcastMsg({ t: 'snap', time: now, players: snap });
+    for (const f of this.flashes.due(now)) this.broadcastMsg({ t: 'flash', id: f.id, p: f.p });
     if (now - this.lastRoster > 2000) this.broadcastRoster(); // refresh pings
   }
 

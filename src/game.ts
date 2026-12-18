@@ -4,7 +4,11 @@
  * Offline practice and online rooms plug in as a `GameMode`.
  */
 import * as THREE from 'three';
-import { MAP, type SpawnPoint } from './mapData';
+import { MAP, type SpawnPoint, type Vec3 } from './mapData';
+import { SLOTS } from './weaponDefs';
+import { Effects } from './effects';
+import { BlindOverlay, Grenades } from './grenades';
+import { flashBlind, viewForward } from './flashbang';
 import { Impacts } from './world';
 import { NO_INPUT, PlayerController } from './playerController';
 import { WeaponSystem, type ShotFired } from './weapons';
@@ -17,6 +21,8 @@ export const TICK = 1 / 60;
 const MAX_STEPS = 5;
 const FRAME_MS = 1000 / 60;
 const YAW_PER_COUNT = (0.022 * Math.PI) / 180; // CS m_yaw / m_pitch
+export const BASE_FOV = 74;
+const MUZZLE_OFFSET = new THREE.Vector3(0.18, -0.13, -0.75); // camera space, ≈ viewmodel barrel tip
 
 export interface GameMode {
   /** Offline practice pauses on ESC; online rooms never do. */
@@ -24,8 +30,13 @@ export interface GameMode {
   /** Local player alive and allowed to move / shoot. */
   readonly canAct: boolean;
   hitTargets(): HitTarget[];
-  /** Called for every local shot after the client-side ray cast. */
+  /** Called for every local shot / knife swing after the client-side ray cast. */
   onShot(shot: ShotFired, hit: RayHit | null): void;
+  /** Offline: grenades go off by themselves; online: the server says when. */
+  readonly autoDetonate: boolean;
+  /** Owner id for local grenades ('' offline). */
+  readonly localId: string;
+  onThrow(origin: Vec3, dir: Vec3): void;
   tick(dt: number): void;
   frame(dt: number, alpha: number): void;
   statusText(): string;
@@ -40,6 +51,9 @@ export class Game {
   readonly sfx = new Sfx();
   readonly hud: Hud;
   readonly impacts: Impacts;
+  readonly effects: Effects;
+  readonly grenades: Grenades;
+  readonly blind = new BlindOverlay();
   mode: GameMode | null = null;
   tickCount = 0;
   private acc = 0;
@@ -51,15 +65,19 @@ export class Game {
     readonly scene: THREE.Scene,
     private readonly settings: Settings,
   ) {
-    this.camera = new THREE.PerspectiveCamera(74, innerWidth / innerHeight, 0.05, 250);
+    this.camera = new THREE.PerspectiveCamera(BASE_FOV, innerWidth / innerHeight, 0.05, 250);
     this.camera.rotation.order = 'YXZ';
     this.impacts = new Impacts(scene);
+    this.effects = new Effects(scene);
+    this.grenades = new Grenades(scene, (p) => this.detonate(p), (p) => this.sfx.bounce(this.falloff(p, 15)));
     this.input = new Input(renderer.domElement);
     this.sfx.setVolume(settings.volume);
     this.hud = new Hud(settings, (s) => this.sfx.setVolume(s.volume));
     this.weapons = new WeaponSystem(
       {
         onFire: (shot) => this.handleShot(shot),
+        onThrow: (o, d) => this.handleThrow(o, d),
+        onScope: () => this.sfx.switchWeapon(),
         onReload: (def) => this.sfx.reload(def.reloadTime),
         onDryFire: () => this.sfx.dryFire(),
         onSwitch: () => this.sfx.switchWeapon(),
@@ -68,8 +86,10 @@ export class Game {
     );
     this.input.onPress = (code) => {
       if (!this.mode?.canAct) return;
-      if (code === 'Digit1') this.weapons.switchTo('rifle');
-      else if (code === 'Digit2') this.weapons.switchTo('pistol');
+      const slot = /^Digit([1-5])$/.exec(code);
+      if (slot) this.weapons.switchTo(SLOTS[Number(slot[1]) - 1]);
+      else if (code === 'WheelDown') this.weapons.cycle(1);
+      else if (code === 'WheelUp') this.weapons.cycle(-1);
       else if (code === 'KeyQ') this.weapons.toggleLast();
       else if (code === 'KeyR') this.weapons.reload();
     };
@@ -92,12 +112,39 @@ export class Game {
   stop(): void {
     this.mode?.dispose();
     this.mode = null;
+    this.grenades.clear();
+    this.blind.clear();
+    this.sfx.stopRing();
   }
 
   /** Teleport + fresh loadout (offline start, online spawn/respawn). */
   respawn(s: SpawnPoint): void {
     this.player.spawn(s);
     this.weapons.reset();
+    this.blind.clear();
+    this.sfx.stopRing();
+  }
+
+  /** A flashbang went off at `pos`: burst, bang, and blind the local view if it can see it. */
+  detonate(pos: Vec3): void {
+    this.effects.flashBurst(pos);
+    this.sfx.bang(this.falloff(pos, 18));
+    const p = this.player;
+    const b = flashBlind(p.eyePosition(1), viewForward(p.yaw, p.pitch), pos, MAP.boxes);
+    if (!b) return;
+    this.blind.start(b);
+    if (b.hold > 0) this.sfx.ring(b.hold + b.fade, b.hold / 1.8);
+  }
+
+  /** Tracer for someone else's shot, from their gun to where it landed. */
+  remoteTracer(from: Vec3, to: Vec3): void {
+    this.effects.tracer(from, to);
+  }
+
+  /** 1 next to the listener, falling off with distance (half at `half` m). */
+  falloff(pos: Vec3, half: number): number {
+    const me = this.player.pos;
+    return 1 / (1 + Math.hypot(pos[0] - me[0], pos[1] - me[1], pos[2] - me[2]) / half);
   }
 
   /** Requests pointer lock + unlocks audio. Must run inside a click handler. */
@@ -108,19 +155,37 @@ export class Game {
 
   private handleShot(shot: ShotFired): void {
     if (!this.mode) return;
-    this.sfx.gunshot(shot.weapon.id);
-    const hit = castRay(shot.origin, shot.dir, shot.weapon.range, MAP.boxes, this.mode.hitTargets());
-    if (hit && !hit.target) this.impacts.add(hit.point, hit.normal);
+    const def = shot.weapon;
+    const hit = castRay(shot.origin, shot.dir, def.range, MAP.boxes, this.mode.hitTargets());
+    if (def.kind === 'melee') {
+      this.sfx.swish(shot.heavy);
+      if (hit?.target) this.sfx.knifeHit();
+    } else {
+      this.sfx.gunshot(def.id);
+      if (hit && !hit.target) this.impacts.add(hit.point, hit.normal);
+      const o = shot.origin, d = shot.dir, t = hit ? hit.t : def.range;
+      const m = MUZZLE_OFFSET.clone().applyMatrix4(this.camera.matrixWorld);
+      this.effects.tracer([m.x, m.y, m.z], [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t]);
+    }
     this.mode.onShot(shot, hit);
+  }
+
+  private handleThrow(origin: Vec3, dir: Vec3): void {
+    if (!this.mode) return;
+    this.sfx.throwGrenade();
+    this.grenades.spawn(this.mode.localId, origin, dir, this.mode.autoDetonate);
+    this.mode.onThrow(origin, dir);
   }
 
   private fixedTick(mode: GameMode): void {
     this.tickCount++;
     const active = this.input.locked && mode.canAct;
     const p = this.player;
+    p.speedScale = this.weapons.moveMult;
     p.fixedUpdate(active ? this.input.move() : NO_INPUT, TICK);
     this.weapons.tick(TICK, {
       trigger: active && this.input.mouseDown,
+      secondary: active && this.input.rightDown,
       eye: p.eyePosition(1),
       yaw: p.yaw,
       pitch: p.pitch,
@@ -128,6 +193,7 @@ export class Game {
       onGround: p.onGround,
       crouched: p.crouched,
     });
+    this.grenades.tick();
     mode.tick(TICK);
   }
 
@@ -145,7 +211,9 @@ export class Game {
     // Raw mouse look every rendered frame, no smoothing.
     const [mx, my] = this.input.consumeMouse();
     if (this.input.locked && mode?.canAct) {
-      const k = this.settings.sensitivity * YAW_PER_COUNT;
+      // Scoped: scale sensitivity with zoom so the crosshair "feels" the same speed.
+      const zoomK = this.camera.fov === BASE_FOV ? 1 : Math.tan((this.camera.fov * Math.PI) / 360) / Math.tan((BASE_FOV * Math.PI) / 360);
+      const k = this.settings.sensitivity * YAW_PER_COUNT * zoomK;
       p.yaw -= mx * k;
       p.pitch = Math.max(-1.55, Math.min(1.55, p.pitch - my * k));
     }
@@ -166,17 +234,28 @@ export class Game {
     const eye = p.eyePosition(alpha);
     this.camera.position.set(eye[0], eye[1], eye[2]);
     this.camera.rotation.set(p.pitch + this.weapons.punchPitch, p.yaw + this.weapons.punchYaw, 0);
+    const scoped = !!mode?.canAct && this.weapons.zoom > 0;
+    this.hud.scope(scoped);
+    const fov = (scoped && this.weapons.fov) || BASE_FOV;
+    if (fov !== this.camera.fov) {
+      this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
     this.camera.updateMatrixWorld();
 
     mode?.frame(dt, alpha);
     this.weapons.animate(dt, p.horizontalSpeed, p.onGround);
-    this.hud.weapon(this.weapons.def.name, this.weapons.mag, this.weapons.reserve, this.weapons.reloadProgress);
+    this.effects.update(dt);
+    this.blind.frame(dt);
+    const w = this.weapons;
+    this.hud.weapon(w.def.name, w.ammoLabel, w.reloadProgress);
+    this.hud.slots(w.current, w.flashbangs);
     this.hud.frame(dt, p.horizontalSpeed, mode?.statusText() ?? '');
 
     const r = this.renderer;
     r.clear();
     r.render(this.scene, this.camera);
-    if (mode?.canAct) {
+    if (mode?.canAct && !scoped) { // scoped: hide the viewmodel
       r.clearDepth();
       r.render(this.weapons.vmScene, this.weapons.vmCamera);
     }

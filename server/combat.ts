@@ -1,0 +1,120 @@
+/**
+ * Server-side combat rules (pure, no sockets): player record, lag-compensated
+ * hit validation, knife/gun damage, spawn choice and server-timed flashbangs.
+ */
+import { MAP, type SpawnPoint, type Vec3 } from '../src/mapData';
+import { castRay, rayBox, type HitPart } from '../src/hitscan';
+import { hitboxesFor } from '../src/hitboxes';
+import { FLASH, simulateGrenade } from '../src/flashbang';
+import { KNIFE, hitDamage, isBackstab, meleeInterval, type WeaponDef, type WeaponId } from '../src/weaponDefs';
+import type { Team } from '../src/protocol';
+import type { Connection } from './gameRoom';
+
+export const HISTORY_MS = 600; // how far back a shot may be validated (≈ RTT + interp delay)
+const HIT_TOLERANCE = 0.25; // hitbox inflation (m) for interpolation / timing error
+const KNIFE_REACH_SLACK = 0.6; // extra melee reach for movement during the RTT
+
+export interface Sample { t: number; p: Vec3; c: boolean }
+
+export interface Player {
+  conn: Connection;
+  id: string;
+  name: string;
+  team: Team;
+  hp: number;
+  alive: boolean;
+  life: number;
+  kills: number;
+  deaths: number;
+  ping: number;
+  p: Vec3;
+  yaw: number;
+  pitch: number;
+  c: boolean;
+  w: WeaponId;
+  history: Sample[];
+  respawnAt: number;
+  lastShot: number;
+  lastThrow: number;
+  flashes: number; // flashbangs left this life
+  stateAt: number; // server receive time of p (snapshot sample timestamp)
+}
+
+/** Minimum ms between two shots / swings (half the real interval: allows network clumping). */
+export function minShotGap(def: WeaponDef, heavy: boolean): number {
+  return (def.kind === 'melee' ? meleeInterval(heavy) : def.fireInterval) * 1000 * 0.5;
+}
+
+export interface Resolved { part: HitPart; dmg: number; backstab: boolean; t: number }
+
+/**
+ * Re-cast a reported hit against the target's recent positions (+ world occlusion).
+ * Returns the confirmed part, damage and hit distance, or null when it doesn't hold up.
+ */
+export function resolveHit(
+  s: Player, t: Player, o: Vec3, d: Vec3, def: WeaponDef, claimed: HitPart, heavy: boolean,
+): Resolved | null {
+  const melee = def.kind === 'melee';
+  const range = melee ? KNIFE.range + KNIFE_REACH_SLACK : def.range;
+  const wall = castRay(o, d, range, MAP.boxes, []);
+  const maxT = wall ? wall.t : range;
+  const samples: Sample[] = t.history.length ? t.history : [{ t: Date.now(), p: t.p, c: t.c }];
+  let best: { part: HitPart; t: number } | null = null;
+  for (const smp of samples) {
+    for (const hb of hitboxesFor(t.id, smp.p, smp.c, HIT_TOLERANCE)) {
+      const h = rayBox(o, d, hb.min, hb.max);
+      if (!h || h.t > maxT) continue;
+      if (hb.part === claimed) { best = { part: claimed, t: h.t }; break; }
+      best ??= { part: hb.part, t: h.t };
+    }
+    if (best?.part === claimed) break;
+  }
+  if (!best) return null;
+  const backstab = melee && heavy && isBackstab(s.p, t.p, t.yaw);
+  return { ...best, backstab, dmg: hitDamage(def, best.part === 'head', heavy, backstab) };
+}
+
+/** Where a shot visibly ends (tracer end): first wall, else max range. */
+export function shotEnd(o: Vec3, d: Vec3, range: number, hitT: number | null): Vec3 {
+  const wall = castRay(o, d, range, MAP.boxes, []);
+  const t = Math.min(hitT ?? Infinity, wall ? wall.t : range);
+  return [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
+}
+
+/** Spawn point that maximizes distance to the nearest living enemy. */
+export function chooseSpawn(pool: readonly SpawnPoint[], enemies: readonly Vec3[]): SpawnPoint {
+  let best = pool[Math.floor(Math.random() * pool.length)];
+  let bestScore = -1;
+  if (!enemies.length) return best;
+  for (const s of pool) {
+    let near = Infinity;
+    for (const e of enemies) near = Math.min(near, Math.hypot(s.pos[0] - e[0], s.pos[2] - e[2]));
+    if (near > bestScore) { bestScore = near; best = s; }
+  }
+  return best;
+}
+
+interface PendingFlash { id: string; at: number; p: Vec3 }
+
+/** Server-timed flashbangs: the landing spot is simulated at throw time (deterministic). */
+export class FlashQueue {
+  private pending: PendingFlash[] = [];
+
+  get size(): number { return this.pending.length; }
+
+  add(id: string, o: Vec3, d: Vec3, now = Date.now()): Vec3 {
+    const p = simulateGrenade(o, d, MAP);
+    this.pending.push({ id, at: now + FLASH.fuse * 1000, p });
+    return p;
+  }
+
+  /** Remove and return every flash whose fuse has run out. */
+  due(now = Date.now()): PendingFlash[] {
+    if (!this.pending.length) return [];
+    const ready = this.pending.filter((f) => f.at <= now);
+    if (ready.length) this.pending = this.pending.filter((f) => f.at > now);
+    return ready;
+  }
+
+  clear(): void { this.pending = []; }
+}

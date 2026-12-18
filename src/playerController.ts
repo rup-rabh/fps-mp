@@ -55,6 +55,8 @@ export class PlayerController {
   pitch = 0;
   onGround = false;
   crouched = false;
+  /** Weapon move-speed multiplier (knife 1.0, rifle 0.88, scoped AWP 0.4 …). */
+  speedScale = 1;
   eyeHeight: number = C.standEye;
   prevEyeHeight: number = C.standEye;
   private jumpHeld = false;
@@ -107,7 +109,7 @@ export class PlayerController {
     let wz = -cos * fwd - sin * side;
     const len = Math.hypot(wx, wz);
     if (len > 0) { wx /= len; wz /= len; }
-    const maxSpeed = this.crouched ? C.crouchSpeed : input.walk ? C.walkSpeed : C.runSpeed;
+    const maxSpeed = (this.crouched ? C.crouchSpeed : input.walk ? C.walkSpeed : C.runSpeed) * this.speedScale;
     const wishSpeed = len > 0 ? maxSpeed : 0;
 
     // Jump on press (not hold) — no auto-bhop.

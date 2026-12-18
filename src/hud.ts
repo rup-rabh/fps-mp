@@ -6,6 +6,9 @@ export interface Settings {
   fpsCap: boolean;
 }
 
+export type HitKind = 'predict' | 'hit' | 'head' | 'kill';
+const SLOT_NAMES = [['rifle', 'RIFLE'], ['pistol', 'PISTOL'], ['knife', 'KNIFE'], ['flash', 'FLASH'], ['awp', 'AWP']] as const;
+
 const KEY = 'greybox-fps-settings';
 const DEFAULTS: Settings = { sensitivity: 2, volume: 0.5, fpsCap: true };
 
@@ -35,6 +38,11 @@ export class Hud {
   private readonly menuEl = $('menu');
   private hitT = 0;
   private hitDur = 0.2;
+  private hitKind: HitKind = 'hit';
+  private readonly scopeEl = $('scope');
+  private scoped = false;
+  private readonly crossEl = $('crosshair');
+  private readonly slotsEl = $('slots');
   private logLines: { text: string; cls: string; t: number }[] = [];
   private frames = 0;
   private fpsTime = 0;
@@ -63,10 +71,36 @@ export class Hud {
     this.menuEl.style.display = show ? 'flex' : 'none';
   }
 
-  hitmarker(head: boolean, kill: boolean): void {
-    this.hitDur = kill ? 0.4 : 0.22;
+  /**
+   * 'predict': subtle white marker the instant a local ray hits a rendered enemy.
+   * 'hit' / 'head' / 'kill': server- (or offline-) confirmed; kill = bright red flash.
+   */
+  hitmarker(kind: HitKind): void {
+    if (kind === 'predict' && this.hitT > 0 && this.hitKind !== 'predict') return; // never dim a confirm
+    this.hitKind = kind;
+    this.hitDur = kind === 'kill' ? 0.45 : kind === 'predict' ? 0.15 : 0.25;
     this.hitT = this.hitDur;
-    this.hitEl.className = (head ? 'head ' : '') + (kill ? 'kill' : '');
+    this.hitEl.className = kind;
+  }
+
+  get lastHitmarker(): HitKind | null { return this.hitT > 0 ? this.hitKind : null; }
+
+  /** Sniper scope overlay; the normal crosshair hides while scoped. */
+  scope(on: boolean): void {
+    if (on === this.scoped) return;
+    this.scoped = on;
+    this.scopeEl.style.display = on ? 'block' : 'none';
+    this.crossEl.style.display = on ? 'none' : '';
+  }
+
+  /** Slot strip: 1 RIFLE · 2 PISTOL · 3 KNIFE · 4 FLASH ×n · 5 AWP. */
+  slots(current: string, flashes: number): void {
+    const html = SLOT_NAMES.map(([id, label], i) => {
+      const txt = id === 'flash' ? `${label} ×${flashes}` : label;
+      const cls = (id === current ? 'on' : '') + (id === 'flash' && flashes === 0 ? ' empty' : '');
+      return `<span class="${cls}"><b>${i + 1}</b>${txt}</span>`;
+    }).join('');
+    this.set(this.slotsEl, html);
   }
 
   log(text: string, cls = ''): void {
@@ -75,11 +109,10 @@ export class Hud {
     this.renderLog();
   }
 
-  weapon(name: string, mag: number, reserve: number, reload: number | null): void {
+  weapon(name: string, ammo: { text: string; low: boolean }, reload: number | null): void {
     this.set(this.weaponEl, name);
-    const res = Number.isFinite(reserve) ? String(reserve) : '∞';
-    this.set(this.ammoEl, `${mag} <small>/ ${res}</small>`);
-    this.ammoEl.classList.toggle('low', mag <= 5);
+    this.set(this.ammoEl, ammo.text);
+    this.ammoEl.classList.toggle('low', ammo.low);
     this.reloadBar.style.visibility = reload === null ? 'hidden' : 'visible';
     if (reload !== null) this.reloadFill.style.width = (reload * 100).toFixed(1) + '%';
   }

@@ -11,6 +11,8 @@
     <div id="hud">
       <div id="vignette"></div>
       <div id="dmgDir"><i></i></div>
+      <div id="scope"><i class="h"></i><i class="v"></i></div>
+      <div id="flashOverlay"></div>
       <div id="crosshair"><i class="l"></i><i class="r"></i><i class="t"></i><i class="b"></i></div>
       <div id="hitmarker"><i></i><i></i><i></i><i></i></div>
       <div id="perf"></div>
@@ -18,6 +20,7 @@
       <div id="killfeed" style="display: none"></div>
       <div id="log"></div>
       <div id="hp" style="display: none"><span>HP</span><b>100</b></div>
+      <div id="slots"></div>
       <div id="weaponBox">
         <div id="weaponName"></div>
         <div id="ammo"></div>
@@ -74,8 +77,9 @@
         <table class="keys">
           <tr><td>WASD</td><td>move</td><td>Mouse 1</td><td>fire</td></tr>
           <tr><td>Shift</td><td>walk (quiet)</td><td>R</td><td>reload</td></tr>
-          <tr><td>Space</td><td>jump</td><td>1 / 2 / Q</td><td>rifle / pistol / last</td></tr>
-          <tr><td>Ctrl or C</td><td>crouch</td><td>Tab</td><td>scoreboard (hold)</td></tr>
+          <tr><td>Space</td><td>jump</td><td>1–5 / wheel</td><td>rifle · pistol · knife · flash · AWP</td></tr>
+          <tr><td>Ctrl or C</td><td>crouch</td><td>Q</td><td>last weapon</td></tr>
+          <tr><td>Mouse 2</td><td>AWP zoom · knife stab</td><td>Tab</td><td>scoreboard (hold)</td></tr>
         </table>
         <button id="leave">LEAVE ROOM</button>
         <p class="note">Browsers reserve Ctrl+W (close tab) — use <b>C</b> to crouch while holding W.</p>

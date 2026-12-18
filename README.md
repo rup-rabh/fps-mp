@@ -36,6 +36,33 @@ Free instances sleep after 15 min idle and take ~30–50 s to wake. The lobby he
 `/health` before joining and shows "Waking up game server (up to 40s)..." after 2 s while it
 retries; in-game, the socket auto-reconnects (1 s → 5 s backoff) with the same banner.
 
+## Arsenal
+
+| Slot | Weapon | Notes | Move speed |
+|---|---|---|---|
+| 1 | AR-7 Rifle | 30 rds, auto, 34 dmg (head ×2) | 0.88× |
+| 2 | P-12 Pistol | 12 rds, 26 dmg | 0.96× |
+| 3 | Knife | Mouse 1 slash 40 (0.4 s) · Mouse 2 stab 65, **backstab 180** (±45° behind, 1.0 s), 2.1 m reach | 1.00× (6.4 m/s) |
+| 4 | Flashbang | 2 per life, bounces off walls/floor, detonates 1.5 s after the throw | 0.96× |
+| 5 | AWP | 5 rds, 115 dmg (1-shot), 1.45 s bolt, 3.5 s reload; Mouse 2: 1x → 2x → off | 0.80× / 0.40× scoped |
+
+Keys `1`–`5`, scroll wheel, `Q` = previous weapon. Online, a hit on what you *see* shows an instant
+white hitmarker + tick; the server's confirmation turns it red (kill) / red + dink (headshot).
+The server stays authoritative for HP and kills. Tracers (20 pooled beams) and muzzle flashes are
+unlit meshes; there are no dynamic lights.
+
+Flashbang blind (each client, using the server's detonation point): under 24 m with clear line of
+sight; looking at it = full white for 1.8 s then a 2.2 s fade with ear ringing; turned more than 90°
+away = 0.4 s flash; behind a wall = nothing.
+
+## Tests
+
+```
+npm run test:math     # flash blind / grenade bounce / backstab / move speed (no server)
+npm start             # then, in another terminal:
+npm run test:server   # AWP one-shot, knife slash/stab/backstab/reach, flashbang timing + limit
+```
+
 ## Controls
 WASD move · Shift walk · Space jump · Ctrl or C crouch · Mouse1 fire · R reload · 1/2/Q weapons ·
 Tab scoreboard · Esc menu (sensitivity, volume, room/mode, leave).

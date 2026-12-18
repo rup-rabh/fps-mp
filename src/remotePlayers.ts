@@ -9,6 +9,7 @@ import type { Vec3 } from './mapData';
 import type { HitTarget } from './hitscan';
 import { HITBOX, hitboxesFor } from './hitboxes';
 import type { MatchMode, RosterEntry, SnapPlayer, Team } from './protocol';
+import type { WeaponId } from './weaponDefs';
 
 const COLORS = { red: 0xc0392b, blue: 0x2f6fd6, ffa: 0xd08a2a } as const;
 const TELEPORT_DIST = 4; // larger jumps between snapshots are snapped, not lerped
@@ -20,6 +21,10 @@ const visorGeo = new THREE.BoxGeometry(0.28, 0.08, 0.02).translate(0, 0.22, -HIT
 const gunGeo = new THREE.BoxGeometry(0.07, 0.09, 0.55).translate(0, 0, -0.2);
 const darkMat = new THREE.MeshLambertMaterial({ color: 0x1d1d1f });
 const headMat = new THREE.MeshLambertMaterial({ color: 0xe0b080 });
+const flashGeo = new THREE.BoxGeometry(0.14, 0.14, 0.08);
+const flashMat = new THREE.MeshBasicMaterial({ color: 0xffd27a }); // unlit, no PointLight
+const GUN_LEN: Record<WeaponId, number> = { rifle: 1, pistol: 0.45, knife: 0.35, flash: 0.2, awp: 1.45 };
+const MUZZLE_FLASH_S = 0.04;
 
 interface Sample { t: number; p: Vec3; y: number; x: number; c: number; a: number }
 
@@ -37,6 +42,9 @@ class Remote {
   alive = false;
   fall = 0;
   team: Team = 'red';
+  weapon: WeaponId = 'rifle';
+  readonly flash: THREE.Mesh;
+  flashT = 0;
   private tagKey = '';
 
   constructor(readonly id: string) {
@@ -44,6 +52,10 @@ class Remote {
     this.head.add(new THREE.Mesh(headGeo, headMat), new THREE.Mesh(visorGeo, darkMat));
     this.gun = new THREE.Mesh(gunGeo, darkMat);
     this.gun.position.set(0.22, 1.15, -0.1);
+    this.flash = new THREE.Mesh(flashGeo, flashMat);
+    this.flash.position.z = -0.5;
+    this.flash.visible = false;
+    this.gun.add(this.flash);
     this.tag = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false }));
     this.tag.scale.set(1.6, 0.4, 1);
     this.group.add(this.body, this.head, this.gun, this.tag);
@@ -124,6 +136,7 @@ export class RemotePlayers {
         if (s.a === last.a) continue; // nothing new for this player
         t = Math.max(time, last.t + 1); // died / respawned without a new state packet
       }
+      if (s.w in GUN_LEN) r.weapon = s.w;
       r.buffer.push({ t, p: s.p, y: s.y, x: s.x, c: s.c, a: s.a });
       if (r.buffer.length > 30) r.prev = r.buffer.shift() ?? null;
     }
@@ -176,6 +189,9 @@ export class RemotePlayers {
     r.group.rotation.y = yaw;
     r.gun.position.y = bh - 0.25;
     r.gun.rotation.x = pitch;
+    r.gun.scale.z = GUN_LEN[r.weapon];
+    r.flashT -= dt;
+    r.flash.visible = r.flashT > 0 && r.alive;
     r.fall += ((r.alive ? 0 : 1) - r.fall) * Math.min(1, dt * 10);
     r.group.rotation.z = r.fall * (Math.PI / 2); // dead: tip over sideways (Euler XYZ → local roll, then yaw)
     r.tag.visible = r.alive;
@@ -191,6 +207,20 @@ export class RemotePlayers {
       out.push(...hitboxesFor(r.id, r.shown, r.crouch > 0.5));
     }
     return out;
+  }
+
+  /** World position of a remote player's gun tip (as rendered), for tracers. */
+  muzzle(id: string): Vec3 | null {
+    const r = this.remotes.get(id);
+    if (!r || !r.group.visible) return null;
+    const v = r.flash.getWorldPosition(new THREE.Vector3());
+    return [v.x, v.y, v.z];
+  }
+
+  /** 40 ms unlit muzzle flash on a remote player's gun. */
+  fired(id: string): void {
+    const r = this.remotes.get(id);
+    if (r && r.weapon !== 'knife' && r.weapon !== 'flash') r.flashT = MUZZLE_FLASH_S;
   }
 
   position(id: string): Vec3 | null {

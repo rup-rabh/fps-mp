@@ -50,7 +50,8 @@ export interface SpawnInfo {
 export type ClientMsg =
   | { t: 'join'; name: string }
   | { t: 'state'; life: number; p: Vec3; y: number; x: number; c: 0 | 1; w: WeaponId }
-  | { t: 'shot'; o: Vec3; d: Vec3; w: WeaponId; hit?: { id: string; part: HitPart } }
+  | { t: 'shot'; o: Vec3; d: Vec3; w: WeaponId; h?: 1; hit?: { id: string; part: HitPart } } // h: knife stab
+  | { t: 'throw'; o: Vec3; d: Vec3 }
   | { t: 'mode'; mode: MatchMode }
   | { t: 'team' }
   | { t: 'ping'; ts: number; rtt: number };
@@ -59,7 +60,9 @@ export type ServerMsg =
   | { t: 'welcome'; id: string; spawn: SpawnInfo; mode: MatchMode; hostId: string; roster: RosterEntry[] }
   | { t: 'roster'; mode: MatchMode; hostId: string; roster: RosterEntry[] }
   | { t: 'snap'; time: number; players: SnapPlayer[] }
-  | { t: 'shot'; id: string; o: Vec3; d: Vec3; w: WeaponId }
+  | { t: 'shot'; id: string; o: Vec3; d: Vec3; w: WeaponId; e: Vec3; h?: 1 } // e: where it landed (tracer end)
+  | { t: 'throw'; id: string; o: Vec3; d: Vec3 }
+  | { t: 'flash'; id: string; p: Vec3 } // server-timed detonation
   | { t: 'hit'; shooter: string; target: string; dmg: number; head: boolean; hp: number; from: Vec3 }
   | { t: 'kill'; killer: string; victim: string; w: WeaponId; head: boolean }
   | { t: 'spawn'; id: string; spawn: SpawnInfo; hp: number }
