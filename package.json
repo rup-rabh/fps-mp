@@ -13,7 +13,7 @@
     "test:math": "tsx tests/arsenal.math.test.ts",
     "test:server": "tsx tests/arsenal.server.test.ts",
     "test:defusal": "tsx tests/defusal.test.ts",
-    "test:maps": "tsx tests/maps.test.ts && tsx tests/maps.odc2.test.ts"
+    "test:maps": "tsx tests/maps.test.ts && tsx tests/maps.odc2.test.ts && tsx tests/maps.outdoor.test.ts"
   },
   "dependencies": {
     "three": "^0.187.0",

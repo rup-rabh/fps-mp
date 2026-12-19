@@ -42,7 +42,7 @@ export function buildWorld(scene: THREE.Scene, map: MapData): BuiltWorld {
   // Key + fill so every face direction reads distinctly. Indoors: soft, even office light.
   const indoor = map.hasCeiling;
   group.add(indoor ? new THREE.HemisphereLight(0xffffff, 0xcfcac0, 2.1) : new THREE.HemisphereLight(0xdfe8f5, 0x5a5650, 1.6));
-  const sun = new THREE.DirectionalLight(map.id === 'sandstone' ? 0xffe6bf : 0xfff2dd, indoor ? 0.6 : 1.7);
+  const sun = new THREE.DirectionalLight(!indoor && map.id !== 'arena' ? 0xffe6bf : 0xfff2dd, indoor ? 0.6 : 1.7);
   sun.position.set(0.45, 1, -0.6);
   const fill = new THREE.DirectionalLight(0xd8e4ff, indoor ? 0.5 : 0.6);
   fill.position.set(-0.6, 0.4, 0.8);

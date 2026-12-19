@@ -7,12 +7,16 @@ import { ARENA } from './arena';
 import { ODC_FLOOR } from './odcFloor';
 import { ODC2 } from './odc2';
 import { SANDSTONE } from './sandstone';
+import { COURTYARD } from './courtyard';
+import { ALLEYWAY } from './alleyway';
 
-export const MAPS: Record<MapId, MapData> = { arena: ARENA, odc: ODC_FLOOR, odc2: ODC2, sandstone: SANDSTONE };
+export const MAPS: Record<MapId, MapData> = {
+  arena: ARENA, odc: ODC_FLOOR, odc2: ODC2, sandstone: SANDSTONE, courtyard: COURTYARD, alleyway: ALLEYWAY,
+};
 export const MAP_IDS = Object.keys(MAPS) as MapId[];
 export const DEFAULT_MAP: MapId = 'arena';
 
 export const isMapId = (v: unknown): v is MapId => typeof v === 'string' && v in MAPS;
 export const getMap = (id: MapId): MapData => MAPS[id];
 
-export { ARENA, ODC_FLOOR, ODC2, SANDSTONE };
+export { ARENA, ODC_FLOOR, ODC2, SANDSTONE, COURTYARD, ALLEYWAY };

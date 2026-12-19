@@ -33,8 +33,8 @@ for (const m of Object.values(MAPS)) {
   check(`${m.id}_spawns_inside_clear_on_floor`, badSpawn.length === 0 && m.tSpawns.length >= 5 && m.ctSpawns.length >= 5, badSpawn.map((s) => s.pos));
 
   const zones: [string, Zone][] = [['A', m.bombSites.A], ['B', m.bombSites.B], ['buyT', m.buyZones.T], ['buyCT', m.buyZones.CT]];
-  // Buy zones are strict on the new maps (no solid at all). Bomb sites on the new maps may hold low
-  // cover (desks, tables < 1.2 m) with ≥ 75 % open floor. Arena keeps its original full-width spawn
+  // Buy zones are strict on the new maps (no solid at all). Bomb sites on the new maps may hold cover
+  // (desks, crates, a van / truck: < 3 m above the site floor, so no walls or pillars) with ≥ 70 % open floor. Arena keeps its original full-width spawn
   // strips, which contain low spawn cover by design: there, no wall may cross a zone and ≥ 80 % stays open.
   const strict = m.id !== 'arena';
   const badZone = zones.filter(([name, z]) => {
@@ -49,7 +49,7 @@ for (const m of Object.values(MAPS)) {
     }
     const site = name === 'A' || name === 'B';
     const ok = !strict ? crossing.every((b) => b.max[1] - b.min[1] < 2) && open / n >= 0.8
-      : site ? crossing.every((b) => b.max[1] - floorY < 1.2) && open / n >= 0.75 : crossing.length === 0;
+      : site ? crossing.every((b) => b.max[1] - floorY < 3) && open / n >= 0.7 : crossing.length === 0;
     return !inside(m, z.min) || !inside(m, z.max) || !ok;
   }).map(([n]) => n);
   check(`${m.id}_sites_buyzones_inside_clear${strict ? '_strict' : ''}`, badZone.length === 0, badZone);

@@ -50,6 +50,16 @@ const MATS: Record<MatId, MatSpec> = {
   stoneStep: { color: '#bfa677', line: '#9c8458', pattern: 'stone', meters: 1 },
   wood: { color: '#7a5a3a', line: '#523a24', pattern: 'planks', meters: 1.2 },
   roof: { color: '#b39a6c', line: '#94805a', pattern: 'stone', meters: 2 },
+  // Courtyard
+  stucco: { color: '#e2d5be', line: '#cdbfa5', pattern: 'plain', meters: 2 },
+  terracotta: { color: '#b85d43', line: '#93452f', pattern: 'tiles', meters: 1 },
+  cobble: { color: '#cfc6b4', line: '#b3a993', pattern: 'stone', meters: 1.2 },
+  crateDark: { color: '#6e5038', line: '#4a3424', pattern: 'planks', meters: 1.2 },
+  // Alleyway
+  plaster: { color: '#d4a86a', line: '#b98d52', pattern: 'plain', meters: 2 },
+  street: { color: '#b9b0a2', line: '#9a9184', pattern: 'stone', meters: 1.5 },
+  slateRoof: { color: '#5a6b7c', line: '#46545f', pattern: 'planks', meters: 0.8 },
+  crateOlive: { color: '#667052', line: '#4b533b', pattern: 'planks', meters: 1.2 },
 };
 
 /** Deterministic noise so textures are identical on every load. */

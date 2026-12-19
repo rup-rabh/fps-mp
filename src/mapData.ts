@@ -9,7 +9,7 @@
 
 export type Vec3 = [number, number, number];
 
-export type MapId = 'arena' | 'odc' | 'odc2' | 'sandstone';
+export type MapId = 'arena' | 'odc' | 'odc2' | 'sandstone' | 'courtyard' | 'alleyway';
 
 /** Material tag: picks the merged mesh / texture a box is drawn with (world.ts, materials.ts). */
 export type MatId =
@@ -17,7 +17,9 @@ export type MatId =
   | 'officeFloor' | 'officeWall' | 'blinds' | 'accentWall' | 'pillar' | 'cubicle' | 'cubicleY' | 'frame'
   | 'desk' | 'monitor' | 'chair' | 'glass' | 'ceiling' | 'ceilingBand' | 'led' | 'door' | 'pompom' // ODC Floor
   | 'clip' // invisible collision volume (desks drawn as decor around it)
-  | 'sand' | 'sandstone' | 'stoneStep' | 'wood' | 'roof'; // Sandstone
+  | 'sand' | 'sandstone' | 'stoneStep' | 'wood' | 'roof' // Sandstone
+  | 'stucco' | 'terracotta' | 'cobble' | 'crateDark' // Courtyard
+  | 'plaster' | 'street' | 'slateRoof' | 'crateOlive'; // Alleyway
 
 /** Axis-aligned box. In `boxes` it is solid (collision, bullets, grenades); in `decor` it is visual only. */
 export interface MapBox {
