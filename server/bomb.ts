@@ -8,6 +8,7 @@ import type { Vec3 } from '../src/mapData';
 import { DEFUSAL, siteAt, sideOf, type BombStatus, type SiteId } from '../src/defusalRules';
 import type { C4Event, RoundState } from '../src/protocol';
 import type { Player } from './combat';
+import type { MapData } from '../src/mapData';
 
 const PLANT_MOVE_TOLERANCE = 0.4; // m of drift allowed while planting (network jitter)
 
@@ -18,6 +19,9 @@ interface Act { kind: 'plant' | 'defuse'; id: string; start: number; end: number
 const dist = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
 export class Bomb {
+  /** `map()`: the room's active map (bomb sites). */
+  constructor(private readonly map: () => MapData) {}
+
   s: BombStatus = 'none';
   carrier = '';
   p: Vec3 | null = null;
@@ -64,7 +68,7 @@ export class Bomb {
     }
     if (this.act || !p.alive) return null;
     const side = sideOf(p.team);
-    if (this.s === 'carried' && this.carrier === p.id && side === 'T' && siteAt(p.p)) {
+    if (this.s === 'carried' && this.carrier === p.id && side === 'T' && siteAt(this.map(), p.p)) {
       this.act = { kind: 'plant', id: p.id, start: now, end: now + DEFUSAL.plantMs, from: [...p.p] };
       return { ev: 'plantStart', id: p.id, p: [...p.p] };
     }
@@ -93,7 +97,7 @@ export class Bomb {
     if (a) {
       const actor = players.get(a.id);
       const ok = !!actor && actor.alive && (a.kind === 'plant'
-        ? this.s === 'carried' && this.carrier === a.id && dist(actor.p, a.from) <= PLANT_MOVE_TOLERANCE && !!siteAt(actor.p)
+        ? this.s === 'carried' && this.carrier === a.id && dist(actor.p, a.from) <= PLANT_MOVE_TOLERANCE && !!siteAt(this.map(), actor.p)
         : this.s === 'planted' && !!this.p && dist(actor.p, this.p) <= DEFUSAL.defuseRange);
       if (!ok) {
         this.act = null;
@@ -104,7 +108,7 @@ export class Bomb {
           this.s = 'planted';
           this.carrier = '';
           this.p = [actor!.p[0], Math.max(0, actor!.p[1]), actor!.p[2]];
-          this.site = siteAt(actor!.p);
+          this.site = siteAt(this.map(), actor!.p);
           this.explodeAt = now + DEFUSAL.fuseMs;
           out.push({ ev: 'planted', id: a.id, p: this.p });
         } else if (a.end <= this.explodeAt) { // finished before the fuse ran out (even if this tick is late)

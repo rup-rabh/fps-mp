@@ -165,3 +165,6 @@ body { font: 13px/1.4 ui-monospace, Consolas, monospace; color: #eee; user-selec
 #dfBuyHint b { display: inline-block; padding: 0 5px; margin-right: 6px; border: 1px solid #ffd24a; border-radius: 2px; }
 #dfToast { position: fixed; left: 50%; top: 74%; transform: translateX(-50%); padding: 6px 14px; background: rgba(120,20,15,.75);
   border: 1px solid #ff8a7a; font-size: 14px; white-space: nowrap; z-index: 6; }
+#mapSelect { display: block; width: 100%; margin-top: 4px; padding: 6px; font: inherit; color: #eee; background: #1d2128; border: 1px solid #333; }
+#mapSelect:disabled { opacity: .55; }
+#mapHint { opacity: .6; font-size: 11px; }

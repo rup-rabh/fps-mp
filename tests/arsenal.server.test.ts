@@ -4,7 +4,8 @@
  *   npm start   (or npm run dev:server)   then   npx tsx tests/arsenal.server.test.ts
  */
 import { simulateGrenade } from '../src/flashbang';
-import { MAP, type Vec3 } from '../src/mapData';
+import type { Vec3 } from '../src/mapData';
+import { ARENA as MAP } from '../src/maps';
 
 const BASE = process.env.WS_BASE ?? 'ws://127.0.0.1:8787/ws/';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

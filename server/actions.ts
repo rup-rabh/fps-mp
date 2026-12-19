@@ -3,7 +3,7 @@
  * Movement is client-authoritative but sanity-checked (and frozen during
  * Defusal FREEZE); shots are re-validated with lag compensation (combat.ts).
  */
-import { MAP, type Vec3 } from '../src/mapData';
+import type { Vec3 } from '../src/mapData';
 import { WEAPONS } from '../src/weaponDefs';
 import { PLAYER_CFG } from '../src/playerController';
 import { encode, isVec3, type ClientMsg, type ServerMsg } from '../src/protocol';
@@ -14,7 +14,7 @@ const MAX_ORIGIN_ERROR = 1.5; // shot origin vs last known eye position (m)
 
 export function onState(ctx: RoomCtx, p: Player, m: Extract<ClientMsg, { t: 'state' }>): void {
   if (!p.alive || m.life !== p.life || !isVec3(m.p)) return;
-  const { x: hx, z: hz } = MAP.halfExtents;
+  const { x: hx, z: hz } = ctx.map.halfExtents;
   if (Math.abs(m.p[0]) > hx + 1 || Math.abs(m.p[2]) > hz + 1 || m.p[1] < -40 || m.p[1] > 20) return;
   // FREEZE time: only the view may change; the server keeps you on your spawn.
   if (!ctx.defusal?.frozen) p.p = m.p;
@@ -53,9 +53,9 @@ export function onShot(ctx: RoomCtx, s: Player, m: Extract<ClientMsg, { t: 'shot
 
   const t = m.hit ? ctx.players.get(m.hit.id) : undefined;
   const valid = t && t.alive && t.id !== s.id && !(ctx.mode !== 'ffa' && t.team === s.team);
-  const res = valid ? resolveHit(s, t, m.o, d, def, m.hit!.part === 'head' ? 'head' : 'body', heavy) : null;
+  const res = valid ? resolveHit(s, t, m.o, d, def, m.hit!.part === 'head' ? 'head' : 'body', heavy, ctx.map.boxes) : null;
 
-  const e = shotEnd(m.o, d, def.range, res?.t ?? null);
+  const e = shotEnd(m.o, d, def.range, res?.t ?? null, ctx.map.boxes);
   const shot = encode({ t: 'shot', id: s.id, o: m.o, d, w: def.id, e, h: heavy ? 1 : undefined } satisfies ServerMsg);
   for (const p of ctx.players.values()) if (p !== s) p.conn.send(shot);
   if (!t || !res) return;
@@ -80,7 +80,7 @@ export function onThrow(ctx: RoomCtx, flashes: FlashQueue, s: Player, m: Extract
   if (!d || now - s.lastThrow < WEAPONS.flash.fireInterval * 500 || !originOk(s, m.o)) return;
   s.lastThrow = now;
   s.flashes--;
-  flashes.add(s.id, m.o, d, now);
+  flashes.add(s.id, m.o, d, ctx.map, now);
   const msg = encode({ t: 'throw', id: s.id, o: m.o, d } satisfies ServerMsg);
   for (const p of ctx.players.values()) if (p !== s) p.conn.send(msg);
 }

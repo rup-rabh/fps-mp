@@ -3,7 +3,7 @@
  * and the client (HUD timers, buy-menu greying). Teams: red = Terrorists (T),
  * blue = Counter-Terrorists (CT).
  */
-import { MAP, type Vec3, type Zone } from './mapData';
+import type { MapData, Vec3, Zone } from './mapData';
 import type { Team } from './protocol';
 
 export type Side = 'T' | 'CT';
@@ -54,14 +54,14 @@ export function inZone(p: Vec3, z: Zone): boolean {
   return p[0] >= z.min[0] && p[0] <= z.max[0] && p[1] >= z.min[1] && p[1] <= z.max[1] && p[2] >= z.min[2] && p[2] <= z.max[2];
 }
 
-export function siteAt(p: Vec3): SiteId | null {
-  if (inZone(p, MAP.bombsites.A)) return 'A';
-  if (inZone(p, MAP.bombsites.B)) return 'B';
+export function siteAt(map: MapData, p: Vec3): SiteId | null {
+  if (inZone(p, map.bombSites.A)) return 'A';
+  if (inZone(p, map.bombSites.B)) return 'B';
   return null;
 }
 
-export function inBuyZone(p: Vec3, side: Side): boolean {
-  return inZone(p, MAP.buyZones[teamOf(side)]);
+export function inBuyZone(map: MapData, p: Vec3, side: Side): boolean {
+  return inZone(p, map.buyZones[side]);
 }
 
 /** Round loss money: $1900, then +$500 per consecutive loss, max $3400. `streak` counts this loss. */

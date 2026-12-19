@@ -1,41 +1,16 @@
 /**
- * Builds the static scene from mapData: dev-texture greybox look using
- * procedural canvas grid textures with world-space UVs (grid lines line up
- * across boxes). All boxes of a kind are merged → ~4 draw calls for the map.
+ * Builds the static scene for a map: every box (solid + decor) is merged per
+ * material into ONE mesh, so a map costs one draw call per material (~5–14).
+ * World-space planar UVs keep texture patterns continuous across boxes.
+ * Lighting is static hemisphere + directional (no shadows, no point/spot lights).
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { BoxKind, MapBox, MapData, Vec3 } from './mapData';
-
-const TEX_METERS = 2; // one texture tile covers 2 m × 2 m
-
-const PALETTE: Record<BoxKind, [base: string, line: string, faint: string]> = {
-  floor: ['#7a7a78', '#4f4f4d', '#6e6e6c'],
-  wall: ['#b9b7af', '#85837c', '#aeaca4'],
-  crate: ['#d0873c', '#8f5a24', '#c27d36'],
-  cover: ['#5b7fa6', '#3a5677', '#5376a0'],
-};
-
-function gridTexture([base, line, faint]: [string, string, string]): THREE.CanvasTexture {
-  const s = 256;
-  const c = document.createElement('canvas');
-  c.width = c.height = s;
-  const g = c.getContext('2d')!;
-  g.fillStyle = base;
-  g.fillRect(0, 0, s, s);
-  g.fillStyle = faint; // 25 cm sub-grid
-  for (let i = 0; i < s; i += 32) { g.fillRect(i, 0, 1, s); g.fillRect(0, i, s, 1); }
-  g.fillStyle = line; // 1 m major grid
-  for (let i = 0; i < s; i += 128) { g.fillRect(i, 0, 3, s); g.fillRect(0, i, s, 3); }
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
-  return t;
-}
+import type { MapBox, MapData, MatId, Vec3 } from './mapData';
+import { materialFor } from './materials';
 
 /** Box geometry in world space with planar world-space UVs per face. */
-function boxGeometry(b: MapBox): THREE.BufferGeometry {
+function boxGeometry(b: MapBox, meters: number): THREE.BufferGeometry {
   const size = [0, 1, 2].map((i) => b.max[i] - b.min[i]);
   const center = [0, 1, 2].map((i) => (b.max[i] + b.min[i]) / 2);
   const geo = new THREE.BoxGeometry(size[0], size[1], size[2]);
@@ -47,38 +22,61 @@ function boxGeometry(b: MapBox): THREE.BufferGeometry {
     const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
     const nx = Math.abs(nrm.getX(i)), ny = Math.abs(nrm.getY(i));
     const [u, v] = nx > 0.5 ? [z, y] : ny > 0.5 ? [x, z] : [x, y];
-    uv.setXY(i, u / TEX_METERS, v / TEX_METERS);
+    uv.setXY(i, u / meters, v / meters);
   }
   return geo;
 }
 
-export function buildWorld(scene: THREE.Scene, map: MapData): void {
+export interface BuiltWorld {
+  readonly group: THREE.Group;
+  readonly drawCalls: number;
+  dispose(): void;
+}
+
+/** Build (and add to the scene) everything static for `map`. dispose() removes it again. */
+export function buildWorld(scene: THREE.Scene, map: MapData): BuiltWorld {
+  const group = new THREE.Group();
   scene.background = new THREE.Color(map.skyColor);
-  scene.fog = new THREE.Fog(map.skyColor, 70, 160);
+  scene.fog = map.hasCeiling ? new THREE.Fog(map.skyColor, 45, 110) : new THREE.Fog(map.skyColor, 70, 160);
 
-  // Key + fill so every face direction reads distinctly (no shadows: castShadow stays false).
-  scene.add(new THREE.HemisphereLight(0xdfe8f5, 0x5a5650, 1.6));
-  const sun = new THREE.DirectionalLight(0xfff2dd, 1.7);
+  // Key + fill so every face direction reads distinctly. Indoors: soft, even office light.
+  const indoor = map.hasCeiling;
+  group.add(indoor ? new THREE.HemisphereLight(0xffffff, 0xcfcac0, 2.1) : new THREE.HemisphereLight(0xdfe8f5, 0x5a5650, 1.6));
+  const sun = new THREE.DirectionalLight(map.id === 'sandstone' ? 0xffe6bf : 0xfff2dd, indoor ? 0.6 : 1.7);
   sun.position.set(0.45, 1, -0.6);
-  const fill = new THREE.DirectionalLight(0xd8e4ff, 0.6);
+  const fill = new THREE.DirectionalLight(0xd8e4ff, indoor ? 0.5 : 0.6);
   fill.position.set(-0.6, 0.4, 0.8);
-  scene.add(sun, fill);
+  group.add(sun, fill);
 
-  const byKind = new Map<BoxKind, THREE.BufferGeometry[]>();
-  for (const b of map.boxes) {
-    const list = byKind.get(b.kind) ?? [];
-    list.push(boxGeometry(b));
-    byKind.set(b.kind, list);
+  const byMat = new Map<MatId, MapBox[]>();
+  for (const b of [...map.boxes, ...map.decor]) {
+    if (b.mat === 'clip') continue; // invisible collision volume
+    const list = byMat.get(b.mat) ?? [];
+    list.push(b);
+    byMat.set(b.mat, list);
   }
-  for (const [kind, geos] of byKind) {
-    const merged = mergeGeometries(geos, false);
-    for (const g of geos) g.dispose();
+  const geos: THREE.BufferGeometry[] = [];
+  for (const [id, boxes] of byMat) {
+    const { mat, meters } = materialFor(id);
+    const parts = boxes.map((b) => boxGeometry(b, meters));
+    const merged = mergeGeometries(parts, false);
+    for (const g of parts) g.dispose();
     if (!merged) continue;
-    const mat = new THREE.MeshLambertMaterial({ map: gridTexture(PALETTE[kind]) });
+    geos.push(merged);
     const mesh = new THREE.Mesh(merged, mat);
     mesh.matrixAutoUpdate = false;
-    scene.add(mesh);
+    if ((mat as THREE.Material).transparent) mesh.renderOrder = 1; // glass after opaque geometry
+    group.add(mesh);
   }
+  scene.add(group);
+  return {
+    group,
+    drawCalls: geos.length,
+    dispose() {
+      scene.remove(group);
+      for (const g of geos) g.dispose(); // materials/textures are shared across maps (cached)
+    },
+  };
 }
 
 /** Bullet-hole decals: one InstancedMesh ring buffer = one draw call. */

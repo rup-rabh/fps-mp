@@ -14,7 +14,6 @@ import { C4Model } from './c4';
 import { BuyMenu } from './buyMenu';
 import { Spectator, type CamPose } from './spectate';
 import { buildBombsites, animateBombsites } from './bombsites';
-import { MAP } from './mapData';
 import type * as THREE from 'three';
 
 export interface DefusalHost {
@@ -43,7 +42,8 @@ export class DefusalClient {
   private usingE = false;
   private keypad = 0;
   private lastWinKey = '';
-  private readonly sites: THREE.Group;
+  private sites: THREE.Group;
+  private sitesMap = '';
   private t = 0;
 
   constructor(private readonly host: DefusalHost) {
@@ -51,8 +51,7 @@ export class DefusalClient {
     this.c4 = new C4Model(g.scene, g.sfx);
     this.buy = new BuyMenu((item) => host.send({ t: 'buy', item }), (gesture) => this.afterBuyClose(gesture));
     this.spec = new Spectator(host.remotes);
-    this.sites = buildBombsites(g.scene, MAP);
-    this.sites.visible = true;
+    this.sites = this.buildSites();
   }
 
   get side(): Side { return sideOf(this.host.roster.find((e) => e.id === this.host.localId)?.team ?? 'red'); }
@@ -148,7 +147,7 @@ export class DefusalClient {
     const r = this.r!;
     return {
       side: this.side, phase: r.phase, now: this.host.serverNow(), liveAt: r.liveAt, alive: this.host.alive,
-      inZone: inBuyZone(this.host.game.player.pos, this.side),
+      inZone: inBuyZone(this.host.game.map, this.host.game.player.pos, this.side),
       money: this.l.money, primary: this.l.primary, flashes: this.l.flashes, kit: this.l.kit,
     };
   }
@@ -167,6 +166,7 @@ export class DefusalClient {
     const g = this.host.game;
     const now = this.host.serverNow();
     const me = g.player.pos;
+    if (this.sitesMap !== g.map.id) { g.scene.remove(this.sites); this.sites = this.buildSites(); } // map changed
     animateBombsites(this.sites, (this.t += dt));
     const planted = r?.bomb.s === 'planted';
     this.c4.update(dt, planted ? 'planted' : r?.bomb.s === 'dropped' ? 'dropped' : 'hidden', r?.bomb.p, (r?.bomb.at ?? 0) - now, me);
@@ -228,9 +228,17 @@ export class DefusalClient {
 
   // ---------- helpers ----------
 
+  private buildSites(): THREE.Group {
+    const g = this.host.game;
+    const s = buildBombsites(g.scene, g.map);
+    s.visible = true;
+    this.sitesMap = g.map.id;
+    return s;
+  }
+
   private canUseHere(): boolean {
     const r = this.r!, me = this.host.game.player.pos;
-    if (this.l.bomb && r.bomb.s === 'carried') return !!siteAt(me);
+    if (this.l.bomb && r.bomb.s === 'carried') return !!siteAt(this.host.game.map, me);
     return r.bomb.s === 'planted' && (this.side === 'CT' || r.solo) && !!r.bomb.p && dist(me, r.bomb.p) <= DEFUSAL.defuseRange;
   }
 

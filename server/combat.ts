@@ -2,7 +2,7 @@
  * Server-side combat rules (pure, no sockets): player record, lag-compensated
  * hit validation, knife/gun damage, spawn choice and server-timed flashbangs.
  */
-import { MAP, type SpawnPoint, type Vec3 } from '../src/mapData';
+import type { MapBox, MapData, SpawnPoint, Vec3 } from '../src/mapData';
 import { castRay, rayBox, type HitPart } from '../src/hitscan';
 import { hitboxesFor } from '../src/hitboxes';
 import { FLASH, simulateGrenade } from '../src/flashbang';
@@ -49,6 +49,7 @@ export interface Player {
 export interface RoomCtx {
   readonly players: Map<string, Player>;
   readonly mode: MatchMode;
+  readonly map: MapData; // the room's active map: collision, hitscan, grenades, spawns, zones
   readonly defusal: Defusal | null;
   now(): number;
   broadcast(m: ServerMsg): void;
@@ -70,11 +71,11 @@ export interface Resolved { part: HitPart; dmg: number; backstab: boolean; t: nu
  * Returns the confirmed part, damage and hit distance, or null when it doesn't hold up.
  */
 export function resolveHit(
-  s: Player, t: Player, o: Vec3, d: Vec3, def: WeaponDef, claimed: HitPart, heavy: boolean,
+  s: Player, t: Player, o: Vec3, d: Vec3, def: WeaponDef, claimed: HitPart, heavy: boolean, boxes: readonly MapBox[],
 ): Resolved | null {
   const melee = def.kind === 'melee';
   const range = melee ? KNIFE.range + KNIFE_REACH_SLACK : def.range;
-  const wall = castRay(o, d, range, MAP.boxes, []);
+  const wall = castRay(o, d, range, boxes, []);
   const maxT = wall ? wall.t : range;
   const samples: Sample[] = t.history.length ? t.history : [{ t: Date.now(), p: t.p, c: t.c }];
   let best: { part: HitPart; t: number } | null = null;
@@ -93,8 +94,8 @@ export function resolveHit(
 }
 
 /** Where a shot visibly ends (tracer end): first wall, else max range. */
-export function shotEnd(o: Vec3, d: Vec3, range: number, hitT: number | null): Vec3 {
-  const wall = castRay(o, d, range, MAP.boxes, []);
+export function shotEnd(o: Vec3, d: Vec3, range: number, hitT: number | null, boxes: readonly MapBox[]): Vec3 {
+  const wall = castRay(o, d, range, boxes, []);
   const t = Math.min(hitT ?? Infinity, wall ? wall.t : range);
   return [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
 }
@@ -120,8 +121,8 @@ export class FlashQueue {
 
   get size(): number { return this.pending.length; }
 
-  add(id: string, o: Vec3, d: Vec3, now = Date.now()): Vec3 {
-    const p = simulateGrenade(o, d, MAP);
+  add(id: string, o: Vec3, d: Vec3, map: MapData, now = Date.now()): Vec3 {
+    const p = simulateGrenade(o, d, map);
     this.pending.push({ id, at: now + FLASH.fuse * 1000, p });
     return p;
   }

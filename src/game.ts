@@ -4,12 +4,13 @@
  * Offline practice and online rooms plug in as a `GameMode`.
  */
 import * as THREE from 'three';
-import { MAP, type SpawnPoint, type Vec3 } from './mapData';
+import type { MapData, SpawnPoint, Vec3 } from './mapData';
+import { ARENA } from './maps';
 import { SLOTS } from './weaponDefs';
 import { Effects } from './effects';
 import { BlindOverlay, Grenades } from './grenades';
 import { flashBlind, viewForward } from './flashbang';
-import { Impacts } from './world';
+import { Impacts, buildWorld, type BuiltWorld } from './world';
 import { NO_INPUT, PlayerController } from './playerController';
 import { WeaponSystem, type ShotFired } from './weapons';
 import { castRay, type HitTarget, type RayHit } from './hitscan';
@@ -53,7 +54,10 @@ export interface GameMode {
 
 export class Game {
   readonly camera: THREE.PerspectiveCamera;
-  readonly player = new PlayerController(MAP.boxes);
+  /** Active map: collision, hitscan, grenades and the rendered world all read it. */
+  map: MapData = ARENA;
+  private world: BuiltWorld | null = null;
+  readonly player = new PlayerController(ARENA.boxes);
   readonly weapons: WeaponSystem;
   readonly input: Input;
   readonly sfx = new Sfx();
@@ -111,8 +115,20 @@ export class Game {
     };
     addEventListener('resize', fit);
     new ResizeObserver(fit).observe(document.documentElement); // also catches zoom / emulation without 'resize'
-    this.player.spawn(MAP.playerSpawns[0]);
+    this.setMap(ARENA);
     requestAnimationFrame((t) => this.frame(t));
+  }
+
+  /** Swap the active map: rebuild the static world + collision; the mode places the player afterwards. */
+  setMap(map: MapData): void {
+    if (map === this.map && this.world) return;
+    this.map = map;
+    this.world?.dispose();
+    this.world = buildWorld(this.scene, map);
+    this.player.setBoxes(map.boxes);
+    this.grenades.clear();
+    this.blind.clear();
+    this.player.spawn(map.playerSpawns[0]);
   }
 
   start(mode: GameMode): void {
@@ -142,7 +158,7 @@ export class Game {
     this.effects.flashBurst(pos);
     this.sfx.bang(this.falloff(pos, 18));
     const p = this.player;
-    const b = flashBlind(p.eyePosition(1), viewForward(p.yaw, p.pitch), pos, MAP.boxes);
+    const b = flashBlind(p.eyePosition(1), viewForward(p.yaw, p.pitch), pos, this.map.boxes);
     if (!b) return;
     this.blind.start(b);
     if (b.hold > 0) this.sfx.ring(b.hold + b.fade, b.hold / 1.8);
@@ -168,18 +184,24 @@ export class Game {
   private handleShot(shot: ShotFired): void {
     if (!this.mode) return;
     const def = shot.weapon;
-    const hit = castRay(shot.origin, shot.dir, def.range, MAP.boxes, this.mode.hitTargets());
+    const hit = castRay(shot.origin, shot.dir, def.range, this.map.boxes, this.mode.hitTargets());
     if (def.kind === 'melee') {
       this.sfx.swish(shot.heavy);
       if (hit?.target) this.sfx.knifeHit();
     } else {
       this.sfx.gunshot(def.id);
-      if (hit && !hit.target) this.impacts.add(hit.point, hit.normal);
+      if (hit && !hit.target && !this.onClip(hit)) this.impacts.add(hit.point, hit.normal);
       const o = shot.origin, d = shot.dir, t = hit ? hit.t : def.range;
       const m = MUZZLE_OFFSET.clone().applyMatrix4(this.camera.matrixWorld);
       this.effects.tracer([m.x, m.y, m.z], [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t]);
     }
     this.mode.onShot(shot, hit);
+  }
+
+  /** Hit on the side of an invisible desk volume (knee space): no floating bullet hole. Desk tops still mark. */
+  private onClip(h: RayHit): boolean {
+    const p = h.point, e = 1e-3;
+    return h.normal[1] !== 1 && this.map.boxes.some((b) => b.mat === 'clip' && p.every((v, i) => v > b.min[i] - e && v < b.max[i] + e));
   }
 
   private handleThrow(origin: Vec3, dir: Vec3): void {
@@ -205,7 +227,7 @@ export class Game {
       onGround: p.onGround,
       crouched: p.crouched,
     });
-    this.grenades.tick();
+    this.grenades.tick(this.map);
     mode.tick(TICK);
   }
 

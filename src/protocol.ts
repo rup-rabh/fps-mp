@@ -2,7 +2,7 @@
  * Wire protocol shared by the browser client and the Node GameRoom server
  * (WebSocket at /ws/<ROOM>). JSON messages, short keys for the hot paths (state/snap).
  */
-import type { Vec3 } from './mapData';
+import type { MapId, Vec3 } from './mapData';
 import type { HitPart } from './hitscan';
 import type { WeaponId } from './weaponDefs';
 import type { BombStatus, BuyItem, Phase, Primary, Side, SiteId } from './defusalRules';
@@ -80,11 +80,12 @@ export type ClientMsg =
   | { t: 'ping'; ts: number; rtt: number }
   | { t: 'buy'; item: BuyItem }
   | { t: 'use'; on: boolean } // E held: plant / defuse
-  | { t: 'solo'; on: boolean }; // host: 1-player test rounds
+  | { t: 'solo'; on: boolean } // host: 1-player test rounds
+  | { t: 'map'; map: MapId }; // host: switch map (resets the match)
 
 export type ServerMsg =
-  | { t: 'welcome'; id: string; spawn: SpawnInfo; mode: MatchMode; hostId: string; roster: RosterEntry[]; alive?: 0 | 1 }
-  | { t: 'roster'; mode: MatchMode; hostId: string; roster: RosterEntry[] }
+  | { t: 'welcome'; id: string; spawn: SpawnInfo; mode: MatchMode; map: MapId; hostId: string; roster: RosterEntry[]; alive?: 0 | 1 }
+  | { t: 'roster'; mode: MatchMode; map: MapId; hostId: string; roster: RosterEntry[] }
   | { t: 'snap'; time: number; players: SnapPlayer[] }
   | { t: 'shot'; id: string; o: Vec3; d: Vec3; w: WeaponId; e: Vec3; h?: 1 } // e: where it landed (tracer end)
   | { t: 'throw'; id: string; o: Vec3; d: Vec3 }

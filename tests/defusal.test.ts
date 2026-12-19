@@ -5,7 +5,8 @@
  */
 import { GameRoom } from '../server/gameRoom';
 import { DEFUSAL } from '../src/defusalRules';
-import { MAP, type Vec3 } from '../src/mapData';
+import type { Vec3 } from '../src/mapData';
+import { ARENA as MAP } from '../src/maps';
 import type { Loadout, RoundState, ServerMsg } from '../src/protocol';
 
 let clock = 1_000_000;

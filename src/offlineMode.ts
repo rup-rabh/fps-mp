@@ -1,5 +1,5 @@
 /** Offline Practice: the single-player bot arena (pauses on ESC). All weapons work on bots. */
-import { MAP, type Vec3 } from './mapData';
+import type { Vec3 } from './mapData';
 import { BotManager } from './bots';
 import type { Game, GameMode } from './game';
 import type { HitTarget, RayHit } from './hitscan';
@@ -17,8 +17,8 @@ export class OfflineMode implements GameMode {
   private score = { kills: 0, shots: 0, hits: 0, heads: 0 };
 
   constructor(private readonly game: Game) {
-    this.bots = new BotManager(game.scene, MAP.botSpawns);
-    game.respawn(MAP.playerSpawns[0]);
+    this.bots = new BotManager(game.scene, game.map.botSpawns);
+    game.respawn(game.map.playerSpawns[0]);
     game.hud.stats(0, 0, 0, 0);
   }
 

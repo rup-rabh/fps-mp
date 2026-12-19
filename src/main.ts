@@ -4,13 +4,12 @@
  */
 import * as THREE from 'three';
 import './style.css';
-import { MAP } from './mapData';
-import { buildWorld } from './world';
 import { Game } from './game';
 import { loadSettings } from './hud';
 import { OfflineMode } from './offlineMode';
 import { OnlineMode } from './onlineMode';
 import { Lobby, copyInvite, setRoomUrl } from './lobby';
+import { MAP_IDS, getMap, isMapId } from './maps';
 
 // ---------- Renderer (integrated-GPU friendly) ----------
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false });
@@ -21,8 +20,7 @@ renderer.shadowMap.enabled = false;
 document.getElementById('app')!.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-buildWorld(scene, MAP);
-const game = new Game(renderer, scene, loadSettings());
+const game = new Game(renderer, scene, loadSettings()); // builds the default map (Arena)
 
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
 let online: OnlineMode | null = null;
@@ -87,7 +85,22 @@ $('soloTest').addEventListener('click', () => {
   setTimeout(refreshMenu, 300); // round state arrives asynchronously
 });
 
+// Map selector: offline switches locally (restarting the bots); online only the host may change it.
+const mapSelect = $('mapSelect') as HTMLSelectElement;
+mapSelect.innerHTML = MAP_IDS.map((id) => `<option value="${id}">${getMap(id).name}</option>`).join('');
+mapSelect.addEventListener('change', () => {
+  const id = mapSelect.value;
+  if (!isMapId(id)) return;
+  if (online) return online.setMap(id); // server resets the match and tells everyone
+  game.setMap(getMap(id));
+  game.start(new OfflineMode(game));
+  refreshMenu();
+});
+
 function refreshMenu(): void {
+  mapSelect.value = game.map.id;
+  mapSelect.disabled = !!online && !online.isHost;
+  $('mapHint').textContent = online && !online.isHost ? '(host picks)' : online ? '(resets the match)' : '';
   $('roomPanel').style.display = online ? 'block' : 'none';
   $('leave').textContent = online ? 'LEAVE ROOM' : 'QUIT TO LOBBY';
   if (!online) return;

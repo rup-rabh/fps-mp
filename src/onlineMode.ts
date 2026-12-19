@@ -5,7 +5,7 @@
  */
 import type { Game, GameMode } from './game';
 import type { HitTarget, RayHit } from './hitscan';
-import type { Vec3 } from './mapData';
+import type { MapId, Vec3 } from './mapData';
 import type { ShotFired } from './weapons';
 import { WEAPONS } from './weaponDefs';
 import { RoomNetwork, type NetworkInterface } from './networkInterface';
@@ -17,6 +17,7 @@ import {
   type ClientMsg, type MatchMode, type RosterEntry, type ServerMsg, type SpawnInfo, type Team,
 } from './protocol';
 import { DefusalClient, type DefusalHost } from './defusalClient';
+import { getMap, isMapId } from './maps';
 import type { CamPose } from './spectate';
 
 const TICKS_PER_SEND = Math.round(60 / SEND_HZ); // 3 at 20 Hz
@@ -80,6 +81,7 @@ export class OnlineMode implements GameMode {
   }
 
   setMatchMode(mode: MatchMode): void { this.net.send({ t: 'mode', mode }); }
+  setMap(map: MapId): void { this.net.send({ t: 'map', map }); }
   switchTeam(): void { this.net.send({ t: 'team' }); }
 
   hitTargets(): HitTarget[] {
@@ -148,12 +150,12 @@ export class OnlineMode implements GameMode {
       case 'welcome':
         this.localId = m.id;
         this.mhud.status(null);
-        this.applyRoster(m.roster, m.mode, m.hostId);
+        this.applyRoster(m.roster, m.mode, m.hostId, m.map);
         this.spawnSelf(m.spawn, MAX_HP);
         if (m.alive === 0) this.setDead(); // joined mid-round in Defusal: spectate until the next round
         return;
       case 'roster':
-        return this.applyRoster(m.roster, m.mode, m.hostId);
+        return this.applyRoster(m.roster, m.mode, m.hostId, m.map);
       case 'snap': {
         const sample = m.time - performance.now();
         // Track the fastest-arriving packets (least delayed), drift slowly otherwise.
@@ -239,7 +241,10 @@ export class OnlineMode implements GameMode {
     this.sendTicks = TICKS_PER_SEND; // announce new position on the next tick
   }
 
-  private applyRoster(roster: RosterEntry[], mode: MatchMode, hostId: string): void {
+  private applyRoster(roster: RosterEntry[], mode: MatchMode, hostId: string, map: MapId): void {
+    if (isMapId(map) && map !== this.game.map.id) { // host switched map: rebuild before the respawns arrive
+      this.game.setMap(getMap(map));
+    }
     this.roster = roster;
     this.matchMode = mode;
     this.hostId = hostId;

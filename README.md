@@ -80,11 +80,29 @@ Server: `server/defusal.ts` (round loop, economy, buy), `server/bomb.ts` (C4), `
 (state/shot/throw handlers). Client: `src/defusalClient.ts`, `src/hudDefusal.ts`, `src/buyMenu.ts`,
 `src/spectate.ts`, `src/c4.ts`, `src/bombsites.ts`. Shared rules: `src/defusalRules.ts`.
 
+## Maps
+
+Pick the map in the ESC menu (**Map** dropdown): offline it switches at once; online only the host can
+change it, which resets the match / round and respawns everyone on the new map.
+
+| Map | Style | Notes |
+|---|---|---|
+| **Arena** | Symmetric 3-lane greybox | The original map, unchanged. |
+| **ODC Floor** | Indoor office (44 × 36 m) | Modelled on a real ODC floor (`src/maps/odcFloor.ts`): rows of hollow 4-seat cubicle pods built by `addCubiclePod()` (thin 2.2 m grey-blue / mustard partitions, walk-in seats with 0.75 m desks for crouch cover, monitors, chairs, some 1.15 m half-height ends), staggered white pillars, a horizontal and a vertical main passage, Site A in a frosted-glass conference room by the yellow wall, Site B in a bench bay along the window blinds. Drop ceiling at 3.8 m with flat LED panels. T spawn at the entry door (north), CT at the ODC exit (south), placed so neither spawn sees the other. |
+| **ODC 2 (8L: Andy's Town)** | Indoor office (60 × 50 m) | Drawn from the floor sketch (`src/maps/odc2.ts`): enclosed 4-seat cubicle bays built by `addCubicleBay()` (2.9 m walls, taller than a jumping player's eye, L-shaped corner desks, open middle, 1.6 m doorways, some pass-through), Big Glass Wall of blinds on the west, mustard wall on the east, 3.6 m central corridor and 4 m horizontal passage with staggered pillars. Site A is the frosted-glass meeting room at the NE wing's inner corner; Site B is the bench bay along the NW glass wall. CTs spawn in the north corridor, Ts in the south lobby: no sight line between the two lobbies, even jumping. |
+| **Sandstone** | Outdoor desert (52 × 48 m) | Dust2-style 3 lanes from T spawn (south): A Long (double-door choke) up stairs onto the raised Site A; Mid (offset doors) with stairs up to the Catwalk overlooking A; roofed B Tunnels into the Site B courtyard. CT spawn north-east. Plan in `src/maps/sandstone.ts`. |
+
+Edit Sandstone by changing its ASCII rows: `src/maps/grid.ts` merges same-material tiles into big boxes
+and derives spawns, buy zones and bomb sites from the `T` / `S` / `A` / `B` tiles (then run `npm run test:maps`).
+Movement auto-steps up ledges up to 0.35 m (stairs) and snaps down them; anything taller blocks.
+Rendering merges all boxes per material (Arena 4, Sandstone 5, ODC / ODC 2 17 meshes) with no dynamic lights.
+
 ## Tests
 
 ```
 npm run test:math     # flash blind / grenade bounce / backstab / move speed (no server)
 npm run test:defusal  # full simulated Defusal match on a fake clock (no server)
+npm run test:maps     # every map: spawns/zones clear, ODC / ODC 2 sight lines (incl. jumping), walk-in seats/bays, 1.3 m aisles, stairs, grenades, map switch
 npm start             # then, in another terminal:
 npm run test:server   # AWP one-shot, knife slash/stab/backstab/reach, flashbang timing + limit
 ```
@@ -116,7 +134,9 @@ Browsers reserve Ctrl+W, so use C to crouch while holding W.
 | `server/gameRoom.ts` | One in-memory room: roster, HP, respawns, FFA/TDM/Defusal, cleanup (injectable clock for tests). |
 | `render.yaml` | Render Blueprint (free web service, Singapore). |
 | `src/protocol.ts` | Shared message types, room codes, constants. |
-| `src/mapData.ts` | 3-lane map AABBs + offline/TDM/FFA spawns (pure data, shared with server). |
+| `src/mapData.ts` | Map types (pure data, shared with the server). |
+| `src/maps/` | Map registry (`index.ts`), `arena.ts`, `odcFloor.ts`, `sandstone.ts`, ASCII grid parser `grid.ts` (Sandstone), box helpers `boxKit.ts` and office props `odcProps.ts` (ODC maps), `odc2.ts`. |
+| `src/materials.ts` | Procedural canvas textures + materials per map material tag. |
 | `src/hitscan.ts`, `src/hitboxes.ts` | Ray-vs-AABB and head/body hitbox layout (shared with server). |
 | `src/weaponDefs.ts` | Weapon stats (shared with server). |
 | `src/playerController.ts` | 60 Hz movement + AABB sliding collision. |
@@ -126,4 +146,4 @@ Browsers reserve Ctrl+W, so use C to crouch while holding W.
 | `src/networkInterface.ts` | `RoomNetwork` (native WebSocket, auto-reconnect, min-filtered ping) + offline stub. |
 | `src/remotePlayers.ts` | Interpolated team-colored remote players with name tags. |
 | `src/lobby.ts`, `src/hud.ts`, `src/hudMulti.ts` | Lobby (+ cold-start wake check), HUD/ESC menu, killfeed/scoreboard/damage/death UI. |
-| `src/weapons.ts`, `src/world.ts`, `src/audio.ts`, `src/input.ts` | Viewmodel + firing, greybox world, synth SFX, input. |
+| `src/weapons.ts`, `src/world.ts`, `src/audio.ts`, `src/input.ts` | Viewmodel + firing, per-material merged map world, synth SFX, input. |

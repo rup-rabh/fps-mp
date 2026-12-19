@@ -21,7 +21,7 @@ export class Defusal {
   round = 0;
   score: Record<Side, number> = { T: 0, CT: 0 };
   solo = false;
-  readonly bomb = new Bomb();
+  readonly bomb = new Bomb(() => this.room.map);
   private streak: Record<Side, number> = { T: 0, CT: 0 };
   private win: RoundState['win'] = null;
   private matchWinner: Side | null = null;
@@ -83,7 +83,7 @@ export class Defusal {
     const side = sideOf(p.team);
     const reason = buyReason(item, {
       side, phase: this.phase, now: this.room.now(), liveAt: this.liveAt, alive: p.alive,
-      inZone: inBuyZone(p.p, side), money: p.money, primary: p.primary, flashes: p.flashes, kit: p.kit,
+      inZone: inBuyZone(this.room.map, p.p, side), money: p.money, primary: p.primary, flashes: p.flashes, kit: p.kit,
     });
     if (reason) return this.room.send(p, { t: 'buyres', item, ok: false, reason });
     p.money -= PRICES[item];

@@ -5,7 +5,7 @@
  * times the detonation and the room is told where it went off.
  */
 import * as THREE from 'three';
-import { MAP, type Vec3 } from './mapData';
+import type { MapData, Vec3 } from './mapData';
 import { FLASH, blindOpacity, stepGrenade, throwGrenade, type Blind, type GrenadeState } from './flashbang';
 
 const geo = new THREE.BoxGeometry(0.1, 0.16, 0.1);
@@ -34,9 +34,9 @@ export class Grenades {
   }
 
   /** Fixed 60 Hz. */
-  tick(): void {
+  tick(world: MapData): void {
     for (const l of [...this.live]) {
-      if (stepGrenade(l.g, MAP)) this.onBounce(l.g.p);
+      if (stepGrenade(l.g, world)) this.onBounce(l.g.p);
       l.mesh.position.set(...l.g.p);
       l.mesh.rotation.x += l.g.v[2] * 0.02;
       l.mesh.rotation.z -= l.g.v[0] * 0.02;

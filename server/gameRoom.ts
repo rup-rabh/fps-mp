@@ -4,7 +4,8 @@
  * (defusal.ts) when that mode is selected. Gameplay message handlers live in
  * actions.ts; hit validation in combat.ts.
  */
-import { MAP, type SpawnPoint } from '../src/mapData';
+import type { MapData, SpawnPoint } from '../src/mapData';
+import { DEFAULT_MAP, getMap, isMapId } from '../src/maps';
 import { WEAPONS } from '../src/weaponDefs';
 import { BUY_ORDER, DEFUSAL } from '../src/defusalRules';
 import {
@@ -26,6 +27,7 @@ export interface RoomOptions {
 export class GameRoom implements RoomCtx {
   readonly players = new Map<string, Player>();
   mode: MatchMode = 'ffa';
+  map: MapData = getMap(DEFAULT_MAP);
   defusal: Defusal | null = null;
   private hostId = '';
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -63,6 +65,12 @@ export class GameRoom implements RoomCtx {
         return this.send(p, { t: 'pong', ts: m.ts });
       case 'mode':
         if (host && MATCH_MODES.includes(m.mode) && m.mode !== this.mode) this.setMode(m.mode);
+        return;
+      case 'map':
+        if (host && isMapId(m.map) && m.map !== this.map.id) {
+          this.map = getMap(m.map);
+          this.resetMatch();
+        }
         return;
       case 'solo':
         if (host) this.defusal?.setSolo(m.on === true);
@@ -155,7 +163,7 @@ export class GameRoom implements RoomCtx {
     this.placeAtSpawn(p);
     this.defusal?.onJoin(p);
     this.send(p, {
-      t: 'welcome', id: p.id, spawn: { p: p.p, yaw: p.yaw, life: p.life }, mode: this.mode,
+      t: 'welcome', id: p.id, spawn: { p: p.p, yaw: p.yaw, life: p.life }, mode: this.mode, map: this.map.id,
       hostId: this.hostId, roster: this.roster(), alive: p.alive ? 1 : 0,
     });
     this.broadcastRoster();
@@ -181,21 +189,29 @@ export class GameRoom implements RoomCtx {
 
   private setMode(mode: MatchMode): void {
     this.mode = mode;
+    this.resetMatch();
+  }
+
+  /** New mode or map: fresh teams / scores / Defusal match, everyone respawned on the active map. */
+  private resetMatch(): void {
+    this.flashes.clear();
     let i = 0;
     for (const p of this.players.values()) {
       p.team = i++ % 2 === 0 ? 'red' : 'blue';
       p.kills = p.deaths = 0;
     }
-    this.defusal = mode === 'defusal' ? new Defusal(this) : null;
+    const solo = this.defusal?.solo ?? false; // host's 1-player test toggle survives a map switch
+    this.defusal = this.mode === 'defusal' ? new Defusal(this) : null;
+    if (solo) this.defusal?.setSolo(true);
+    this.broadcastRoster(); // carries the map id: clients load the map before the respawns below
     for (const p of this.players.values()) this.respawn(p);
-    this.broadcastRoster();
     if (this.defusal) for (const p of this.players.values()) this.defusal.sendLoadout(p);
   }
 
   /** FFA: farthest from enemies. TDM / Defusal: own side, never on top of a teammate. */
   private placeAtSpawn(p: Player): void {
     const team = this.mode !== 'ffa';
-    const pool: SpawnPoint[] = team ? MAP.teamSpawns[p.team] : MAP.ffaSpawns;
+    const pool: SpawnPoint[] = team ? (p.team === 'red' ? this.map.tSpawns : this.map.ctSpawns) : this.map.ffaSpawns;
     const others = [...this.players.values()].filter((o) => o !== p && o.alive);
     const enemies = others.filter((o) => this.mode === 'ffa' || o.team !== p.team).map((o) => o.p);
     let best = chooseSpawn(pool, enemies);
@@ -239,6 +255,6 @@ export class GameRoom implements RoomCtx {
 
   private broadcastRoster(): void {
     this.lastRoster = this.now();
-    this.broadcast({ t: 'roster', mode: this.mode, hostId: this.hostId, roster: this.roster() });
+    this.broadcast({ t: 'roster', mode: this.mode, map: this.map.id, hostId: this.hostId, roster: this.roster() });
   }
 }

@@ -8,11 +8,13 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { MapData, Zone } from './mapData';
 
 const STRIPE_W = 0.35;
-const STRIPE_Y = 0.012; // just above the floor; polygonOffset avoids z-fighting
+const STRIPE_LIFT = 0.012; // just above the floor; polygonOffset avoids z-fighting
+const floorOf = (z: Zone) => z.min[1] + 0.5; // zones start 0.5 m below their floor
 
 function borderStripes(z: Zone): THREE.BufferGeometry[] {
   const [x0, , z0] = z.min, [x1, , z1] = z.max;
   const w = x1 - x0, d = z1 - z0;
+  const STRIPE_Y = floorOf(z) + STRIPE_LIFT; // raised sites (Sandstone A) sit on their platform
   const flat = (sx: number, sz: number, cx: number, cz: number) =>
     new THREE.PlaneGeometry(sx, sz).rotateX(-Math.PI / 2).translate(cx, STRIPE_Y, cz);
   const geos = [
@@ -53,7 +55,7 @@ function letterSprite(letter: string): THREE.Sprite {
 
 export function buildBombsites(scene: THREE.Scene, map: MapData): THREE.Group {
   const group = new THREE.Group();
-  const sites = [['A', map.bombsites.A], ['B', map.bombsites.B]] as const;
+  const sites = [['A', map.bombSites.A], ['B', map.bombSites.B]] as const;
   const geos = sites.flatMap(([, z]) => borderStripes(z));
   const merged = mergeGeometries(geos, false)!;
   for (const g of geos) g.dispose();
@@ -65,7 +67,8 @@ export function buildBombsites(scene: THREE.Scene, map: MapData): THREE.Group {
   group.add(stripes);
   for (const [letter, z] of sites) {
     const s = letterSprite(letter);
-    s.position.set((z.min[0] + z.max[0]) / 2, 3.6, (z.min[2] + z.max[2]) / 2);
+    s.userData.baseY = floorOf(z) + (map.hasCeiling ? 2.9 : 3.6); // stay under an indoor ceiling
+    s.position.set((z.min[0] + z.max[0]) / 2, s.userData.baseY, (z.min[2] + z.max[2]) / 2);
     group.add(s);
   }
   group.visible = false;
@@ -76,5 +79,5 @@ export function buildBombsites(scene: THREE.Scene, map: MapData): THREE.Group {
 /** Gentle bob for the floating letters (called per frame while visible). */
 export function animateBombsites(group: THREE.Group, t: number): void {
   if (!group.visible) return;
-  for (const c of group.children) if (c instanceof THREE.Sprite) c.position.y = 3.6 + Math.sin(t * 1.6) * 0.12;
+  for (const c of group.children) if (c instanceof THREE.Sprite) c.position.y = c.userData.baseY + Math.sin(t * 1.6) * 0.12;
 }

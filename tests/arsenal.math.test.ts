@@ -1,6 +1,7 @@
 /** Pure-math arsenal tests (no server, no browser):  npx tsx tests/arsenal.math.test.ts */
 import { FLASH, blindOpacity, flashBlind, simulateGrenade, stepGrenade, throwGrenade, viewForward } from '../src/flashbang';
-import { MAP, type Vec3 } from '../src/mapData';
+import type { Vec3 } from '../src/mapData';
+import { ARENA as MAP } from '../src/maps';
 import { KNIFE, WEAPONS, hitDamage, isBackstab } from '../src/weaponDefs';
 import { NO_INPUT, PLAYER_CFG, PlayerController } from '../src/playerController';
 

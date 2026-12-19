@@ -6,6 +6,8 @@
  * Collision: separate-axis AABB sweep (X, then Z, then Y) against static
  * map boxes. Touching faces never count as overlap (EPS), which is what
  * lets the player slide along walls and around corners without snagging.
+ * Auto step-up: while grounded, a ledge ≤ stepHeight is climbed instead of
+ * blocking (stairs); walking down steps snaps to the lower floor.
  */
 import type { MapBox, SpawnPoint, Vec3 } from './mapData';
 
@@ -41,6 +43,7 @@ export const PLAYER_CFG = {
   gravity: 20,
   maxFall: 40,
   killY: -30,
+  stepHeight: 0.35, // auto step-up: ledges up to this height are walked onto
 } as const;
 
 const C = PLAYER_CFG;
@@ -62,7 +65,12 @@ export class PlayerController {
   private jumpHeld = false;
   private spawnPoint: SpawnPoint | null = null;
 
-  constructor(private readonly boxes: readonly MapBox[]) {}
+  constructor(private boxes: readonly MapBox[]) {}
+
+  /** Map change: collide against a different set of static boxes. */
+  setBoxes(boxes: readonly MapBox[]): void {
+    this.boxes = boxes;
+  }
 
   spawn(s: SpawnPoint): void {
     this.spawnPoint = s;
@@ -127,10 +135,12 @@ export class PlayerController {
     }
     this.vel[1] = Math.max(this.vel[1] - C.gravity * dt, -C.maxFall);
 
+    const grounded = this.onGround;
     this.onGround = false;
-    this.moveAxis(0, this.vel[0] * dt);
-    this.moveAxis(2, this.vel[2] * dt);
+    this.moveAxis(0, this.vel[0] * dt, grounded);
+    this.moveAxis(2, this.vel[2] * dt, grounded);
     this.moveAxis(1, this.vel[1] * dt);
+    if (grounded && !this.onGround && this.vel[1] <= 0) this.stepDown();
 
     if (this.pos[1] < C.killY && this.spawnPoint) this.spawn(this.spawnPoint);
   }
@@ -172,10 +182,11 @@ export class PlayerController {
     }
   }
 
-  private moveAxis(axis: Axis, delta: number): void {
+  private moveAxis(axis: Axis, delta: number, canStep = false): void {
     if (delta === 0) return;
     this.pos[axis] += delta;
     const h = this.height;
+    if (canStep && this.tryStepUp(h)) return;
     for (const b of this.boxes) {
       if (!this.overlaps(b, h)) continue;
       if (axis === 1) {
@@ -190,6 +201,31 @@ export class PlayerController {
       }
       this.vel[axis] = 0;
     }
+  }
+
+  /** Blocked sideways by a low ledge: stand on top of it if there's room. Camera rises smoothly. */
+  private tryStepUp(h: number): boolean {
+    let top = -Infinity;
+    for (const b of this.boxes) if (this.overlaps(b, h)) top = Math.max(top, b.max[1]);
+    const rise = top - this.pos[1];
+    if (!(rise > 0 && rise <= C.stepHeight)) return false; // nothing hit, or a wall / tall ledge
+    const y = this.pos[1];
+    this.pos[1] = top;
+    if (!this.fits(h)) {
+      this.pos[1] = y;
+      return false;
+    }
+    this.eyeHeight -= rise; // same eye height in the world this tick; the crouch-lerp eases it back up
+    this.onGround = true;
+    return true;
+  }
+
+  /** Was on the ground and walked off a ledge ≤ stepHeight: snap down onto it (no hop on stairs). */
+  private stepDown(): void {
+    const y = this.pos[1];
+    this.moveAxis(1, -C.stepHeight);
+    if (!this.onGround) this.pos[1] = y;
+    else this.eyeHeight += y - this.pos[1];
   }
 
   private overlaps(b: MapBox, h: number): boolean {
