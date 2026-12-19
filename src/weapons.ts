@@ -50,6 +50,8 @@ export class WeaponSystem {
   readonly vmCamera = new THREE.PerspectiveCamera(60, 1, 0.01, 10);
 
   private last: WeaponId = 'pistol';
+  /** Defusal inventory; null = every weapon (FFA / TDM / warmup / offline). */
+  private loadout: { primary: WeaponId | null; flashes: number } | null = null;
   private ammo = {} as Record<WeaponId, { mag: number; reserve: number }>;
   private cooldown = 0;
   private reloadTimer = 0;
@@ -106,8 +108,27 @@ export class WeaponSystem {
     this.vmCamera.updateProjectionMatrix();
   }
 
+  /** Knife + pistol always; a primary only if bought; flashbangs only while you have some. */
+  owns(id: WeaponId): boolean {
+    if (id === 'flash') return this.ammo.flash.mag > 0;
+    return !this.loadout || id === 'knife' || id === 'pistol' || this.loadout.primary === id;
+  }
+
+  /** Apply a (Defusal) inventory; equips a newly bought primary. */
+  setLoadout(l: { primary: WeaponId | null; flashes: number } | null): void {
+    const gained = l?.primary && l.primary !== this.loadout?.primary ? l.primary : null;
+    this.loadout = l;
+    this.ammo.flash.mag = l ? l.flashes : Math.max(this.ammo.flash.mag, 0);
+    if (gained) {
+      this.ammo[gained] = { mag: WEAPONS[gained].magSize, reserve: WEAPONS[gained].reserve };
+      this.switchTo(gained);
+    } else if (!this.owns(this.current)) {
+      this.switchTo(l?.primary ?? 'pistol');
+    }
+  }
+
   switchTo(id: WeaponId): void {
-    if (id === this.current || (id === 'flash' && this.ammo.flash.mag <= 0)) return;
+    if (id === this.current || !this.owns(id)) return;
     this.setZoom(0);
     this.last = this.current;
     this.current = id;
@@ -125,14 +146,17 @@ export class WeaponSystem {
     let i = SLOTS.indexOf(this.current);
     for (let n = 0; n < SLOTS.length; n++) {
       i = (i + step + SLOTS.length) % SLOTS.length;
-      if (SLOTS[i] !== 'flash' || this.ammo.flash.mag > 0) return this.switchTo(SLOTS[i]);
+      if (this.owns(SLOTS[i])) return this.switchTo(SLOTS[i]);
     }
   }
 
-  /** Fresh loadout on (re)spawn: full mags, 2 flashbangs, rifle out, no recoil / scope. */
+  /** Fresh loadout on (re)spawn: full mags, flashbangs, best weapon out, no recoil / scope. */
   reset(): void {
     this.refill();
-    if (this.current !== 'rifle') this.switchTo('rifle');
+    if (this.loadout) this.ammo.flash.mag = this.loadout.flashes;
+    const best = this.loadout ? this.loadout.primary ?? 'pistol' : 'rifle';
+    if (!this.owns(this.current)) this.current = 'knife'; // so switchTo below always runs from a valid slot
+    if (this.current !== best) this.switchTo(best);
     this.last = 'pistol';
     this.setZoom(0);
     this.reloadTimer = this.cooldown = this.punchPitch = this.punchYaw = this.swing = this.switchBackTimer = 0;

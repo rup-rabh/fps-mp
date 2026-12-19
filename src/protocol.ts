@@ -5,9 +5,11 @@
 import type { Vec3 } from './mapData';
 import type { HitPart } from './hitscan';
 import type { WeaponId } from './weaponDefs';
+import type { BombStatus, BuyItem, Phase, Primary, Side, SiteId } from './defusalRules';
 
 export type Team = 'red' | 'blue';
-export type MatchMode = 'ffa' | 'tdm';
+export type MatchMode = 'ffa' | 'tdm' | 'defusal';
+export const MATCH_MODES: readonly MatchMode[] = ['ffa', 'tdm', 'defusal'];
 
 export const MAX_PLAYERS = 10;
 export const MAX_HP = 100;
@@ -47,6 +49,27 @@ export interface SpawnInfo {
   life: number; // increments every respawn; stale state packets are ignored
 }
 
+/** Bomb Defusal round state (server times are server-clock ms). Broadcast on change + every 1 s. */
+export interface RoundState {
+  phase: Phase;
+  endsAt: number; // phase end (LIVE + planted: the detonation time)
+  liveAt: number; // when LIVE began (buy window), 0 before
+  round: number;
+  score: Record<Side, number>;
+  alive: Record<Side, number>;
+  players: Record<Side, number>;
+  bomb: { s: BombStatus; id?: string; p?: Vec3; site?: SiteId; at?: number };
+  act: { kind: 'plant' | 'defuse'; id: string; start: number; end: number } | null;
+  win: { side: Side; reason: string } | null;
+  matchWinner: Side | null;
+  solo: boolean;
+}
+
+/** Your own Defusal inventory + money (sent only to you). */
+export interface Loadout { money: number; primary: Primary; flashes: number; kit: boolean; bomb: boolean; free: boolean } // free: warmup, every weapon
+
+export type C4Event = 'plantStart' | 'planted' | 'defuseStart' | 'defused' | 'exploded' | 'dropped' | 'picked' | 'cancel';
+
 export type ClientMsg =
   | { t: 'join'; name: string }
   | { t: 'state'; life: number; p: Vec3; y: number; x: number; c: 0 | 1; w: WeaponId }
@@ -54,10 +77,13 @@ export type ClientMsg =
   | { t: 'throw'; o: Vec3; d: Vec3 }
   | { t: 'mode'; mode: MatchMode }
   | { t: 'team' }
-  | { t: 'ping'; ts: number; rtt: number };
+  | { t: 'ping'; ts: number; rtt: number }
+  | { t: 'buy'; item: BuyItem }
+  | { t: 'use'; on: boolean } // E held: plant / defuse
+  | { t: 'solo'; on: boolean }; // host: 1-player test rounds
 
 export type ServerMsg =
-  | { t: 'welcome'; id: string; spawn: SpawnInfo; mode: MatchMode; hostId: string; roster: RosterEntry[] }
+  | { t: 'welcome'; id: string; spawn: SpawnInfo; mode: MatchMode; hostId: string; roster: RosterEntry[]; alive?: 0 | 1 }
   | { t: 'roster'; mode: MatchMode; hostId: string; roster: RosterEntry[] }
   | { t: 'snap'; time: number; players: SnapPlayer[] }
   | { t: 'shot'; id: string; o: Vec3; d: Vec3; w: WeaponId; e: Vec3; h?: 1 } // e: where it landed (tracer end)
@@ -67,7 +93,11 @@ export type ServerMsg =
   | { t: 'kill'; killer: string; victim: string; w: WeaponId; head: boolean }
   | { t: 'spawn'; id: string; spawn: SpawnInfo; hp: number }
   | { t: 'pong'; ts: number }
-  | { t: 'full' };
+  | { t: 'full' }
+  | { t: 'round'; r: RoundState }
+  | { t: 'loadout'; l: Loadout }
+  | { t: 'buyres'; item: BuyItem; ok: boolean; reason?: string }
+  | { t: 'c4'; ev: C4Event; id: string; p?: Vec3 };
 
 export function encode(msg: ClientMsg | ServerMsg): string {
   return JSON.stringify(msg);

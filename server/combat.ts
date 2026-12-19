@@ -7,7 +7,9 @@ import { castRay, rayBox, type HitPart } from '../src/hitscan';
 import { hitboxesFor } from '../src/hitboxes';
 import { FLASH, simulateGrenade } from '../src/flashbang';
 import { KNIFE, hitDamage, isBackstab, meleeInterval, type WeaponDef, type WeaponId } from '../src/weaponDefs';
-import type { Team } from '../src/protocol';
+import type { MatchMode, ServerMsg, Team } from '../src/protocol';
+import type { Primary } from '../src/defusalRules';
+import type { Defusal } from './defusal';
 import type { Connection } from './gameRoom';
 
 export const HISTORY_MS = 600; // how far back a shot may be validated (≈ RTT + interp delay)
@@ -37,7 +39,23 @@ export interface Player {
   lastShot: number;
   lastThrow: number;
   flashes: number; // flashbangs left this life
+  money: number; // Defusal economy
+  primary: Primary; // Defusal: bought rifle / AWP (kept while you survive)
+  kit: boolean; // Defusal: defuse kit
   stateAt: number; // server receive time of p (snapshot sample timestamp)
+}
+
+/** What shot handlers, the Defusal round loop and tests need from a room. */
+export interface RoomCtx {
+  readonly players: Map<string, Player>;
+  readonly mode: MatchMode;
+  readonly defusal: Defusal | null;
+  now(): number;
+  broadcast(m: ServerMsg): void;
+  send(p: Player, m: ServerMsg): void;
+  kill(victim: Player): void;
+  respawn(p: Player): void;
+  rosterChanged(): void;
 }
 
 /** Minimum ms between two shots / swings (half the real interval: allows network clumping). */

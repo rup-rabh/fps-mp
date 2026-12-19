@@ -67,7 +67,7 @@ function leaveToLobby(error: string | null = null): void {
 // Pointer unlock shows the menu. Offline the sim pauses; online it keeps running
 // and the socket stays connected (see Game.frame / GameMode.pausesOnMenu).
 game.input.onLockChange = (locked) => {
-  if (game.mode) game.hud.showMenu(!locked);
+  if (game.mode) game.hud.showMenu(!locked && !game.mode.menuSuppressed); // buy menu owns the cursor
 };
 $('play').addEventListener('click', () => game.lockPointer());
 renderer.domElement.addEventListener('click', () => {
@@ -79,7 +79,13 @@ $('roomCopy').addEventListener('click', (e) => {
 });
 $('modeFfa').addEventListener('click', () => online?.setMatchMode('ffa'));
 $('modeTdm').addEventListener('click', () => online?.setMatchMode('tdm'));
+$('modeDefusal').addEventListener('click', () => online?.setMatchMode('defusal'));
 $('switchTeam').addEventListener('click', () => online?.switchTeam());
+$('soloTest').addEventListener('click', () => {
+  if (!online) return;
+  online.setSolo(!online.soloTest);
+  setTimeout(refreshMenu, 300); // round state arrives asynchronously
+});
 
 function refreshMenu(): void {
   $('roomPanel').style.display = online ? 'block' : 'none';
@@ -87,15 +93,19 @@ function refreshMenu(): void {
   if (!online) return;
   $('roomCode').textContent = online.room;
   const host = online.isHost;
-  for (const [id, m] of [['modeFfa', 'ffa'], ['modeTdm', 'tdm']] as const) {
+  for (const [id, m] of [['modeFfa', 'ffa'], ['modeTdm', 'tdm'], ['modeDefusal', 'defusal']] as const) {
     const b = $(id) as HTMLButtonElement;
     b.classList.toggle('active', online.matchMode === m);
     b.disabled = !host;
   }
   $('modeHint').textContent = host ? 'You are the host.' : 'Only the host can change the mode.';
   const team = online.localTeam;
-  $('switchTeam').style.display = online.matchMode === 'tdm' ? '' : 'none';
-  $('switchTeam').textContent = team ? `SWITCH TEAM (you: ${team.toUpperCase()})` : 'SWITCH TEAM';
+  const dz = online.matchMode === 'defusal';
+  const side = (t: string) => (dz ? (t === 'red' ? 'T' : 'CT') : t.toUpperCase());
+  $('switchTeam').style.display = online.matchMode !== 'ffa' ? '' : 'none';
+  $('switchTeam').textContent = team ? `SWITCH TEAM (you: ${side(team)})` : 'SWITCH TEAM';
+  $('soloTest').style.display = dz && host ? '' : 'none';
+  $('soloTest').textContent = online.soloTest ? 'STOP 1-PLAYER TEST (back to warmup rules)' : 'START 1-PLAYER TEST ROUND';
 }
 
 setHudVisible(false);

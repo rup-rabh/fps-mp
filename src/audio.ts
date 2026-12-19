@@ -130,6 +130,37 @@ export class Sfx {
     this.ringOsc = null;
   }
 
+  /** C4 / keypad beep (pure tone, no files). */
+  beep(freq = 1800, dur = 0.08, gain = 0.3): void {
+    const t = this.now();
+    if (t !== null && gain > 0.02) this.tone(t, 'square', freq, freq, dur, gain);
+  }
+
+  /** Someone started defusing: wire-snip click + zip, audible to nearby players. */
+  defuseStart(gain = 1): void {
+    const t = this.now();
+    if (t === null || gain < 0.03) return;
+    this.click(t, 2800, gain);
+    this.noiseBurst(t + 0.06, 0.35, 'bandpass', 1200, 3000, 2, 0.35 * gain);
+  }
+
+  /** C4 detonation: long rumbling boom. */
+  explosion(gain = 1): void {
+    const t = this.now();
+    if (t === null) return;
+    this.noiseBurst(t, 1.6, 'lowpass', 1200 + 3000 * gain, 120, 0.4, 1.4 * Math.max(gain, 0.25));
+    this.tone(t, 'sine', 60, 25, 1.2, 1.1 * Math.max(gain, 0.25));
+  }
+
+  /** Round over: rising (win) or falling (loss) two-note sting. */
+  roundEnd(won: boolean): void {
+    const t = this.now();
+    if (t === null) return;
+    const [a, b] = won ? [660, 990] : [520, 350];
+    this.tone(t, 'triangle', a, a, 0.18, 0.22);
+    this.tone(t + 0.18, 'triangle', b, b, 0.35, 0.22);
+  }
+
   /** Taking damage: low body thud. */
   hurt(): void {
     const t = this.now();

@@ -6,7 +6,7 @@ import type { MoveInput } from './playerController';
 
 const GAME_KEYS = new Set([
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'ShiftLeft', 'ShiftRight',
-  'ControlLeft', 'ControlRight', 'KeyC', 'KeyR', 'KeyQ', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Tab',
+  'ControlLeft', 'ControlRight', 'KeyC', 'KeyR', 'KeyQ', 'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Tab', 'KeyE', 'KeyB',
 ]);
 
 export class Input {

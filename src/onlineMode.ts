@@ -14,8 +14,10 @@ import { MultiHud } from './hudMulti';
 import { WAKING_TEXT } from './lobby';
 import {
   INTERP_DELAY_MS, MAX_HP, RESPAWN_MS, SEND_HZ, isVec3,
-  type MatchMode, type RosterEntry, type ServerMsg, type SpawnInfo, type Team,
+  type ClientMsg, type MatchMode, type RosterEntry, type ServerMsg, type SpawnInfo, type Team,
 } from './protocol';
+import { DefusalClient, type DefusalHost } from './defusalClient';
+import type { CamPose } from './spectate';
 
 const TICKS_PER_SEND = Math.round(60 / SEND_HZ); // 3 at 20 Hz
 
@@ -41,6 +43,7 @@ export class OnlineMode implements GameMode {
   private kills = 0;
   private deaths = 0;
   private unsubs: (() => void)[] = [];
+  private dz: DefusalClient | null = null; // Bomb Defusal presentation (null in FFA / TDM)
 
   constructor(private readonly game: Game, readonly room: string, name: string) {
     this.remotes = new RemotePlayers(game.scene);
@@ -59,6 +62,16 @@ export class OnlineMode implements GameMode {
   }
 
   get canAct(): boolean { return this.alive; }
+  get frozen(): boolean { return this.dz?.frozen ?? false; }
+  get menuSuppressed(): boolean { return this.dz?.menuOpen ?? false; }
+  get isAlive(): boolean { return this.alive; }
+  get soloTest(): boolean { return this.dz?.r?.solo ?? false; }
+
+  camera(): CamPose | null { return this.dz?.camera() ?? null; }
+  onKey(code: string): boolean { return this.dz?.onKey(code) ?? false; }
+  setSolo(on: boolean): void { this.net.send({ t: 'solo', on }); }
+  serverNow(): number { return performance.now() + (this.clockOffset ?? 0); }
+  send(m: ClientMsg): void { this.net.send(m); }
 
   get isHost(): boolean { return this.localId !== '' && this.localId === this.hostId; }
 
@@ -92,6 +105,7 @@ export class OnlineMode implements GameMode {
 
   tick(_dt: number): void {
     // Integer tick counting (not float accumulation) → exactly 20 Hz: one packet every 3 ticks.
+    this.dz?.tick();
     if (++this.sendTicks < TICKS_PER_SEND) return;
     this.sendTicks = 0;
     if (!this.alive) return;
@@ -107,6 +121,7 @@ export class OnlineMode implements GameMode {
       this.remotes.update(performance.now() + this.clockOffset - INTERP_DELAY_MS, dt);
     }
     this.mhud.frame(dt);
+    this.dz?.frame(dt);
     const showBoard = this.game.input.isDown('Tab');
     this.mhud.scoreboard(showBoard, this.roster, this.matchMode, this.localId, this.room);
   }
@@ -118,6 +133,8 @@ export class OnlineMode implements GameMode {
   dispose(): void {
     for (const u of this.unsubs) u();
     this.net.disconnect();
+    this.dz?.dispose();
+    this.dz = null;
     this.remotes.dispose();
     this.mhud.show(false);
     this.game.hud.statsText('');
@@ -126,12 +143,14 @@ export class OnlineMode implements GameMode {
   // ---------- server messages ----------
 
   private handle(m: ServerMsg): void {
+    if (this.dz?.handle(m)) return;
     switch (m.t) {
       case 'welcome':
         this.localId = m.id;
         this.mhud.status(null);
         this.applyRoster(m.roster, m.mode, m.hostId);
         this.spawnSelf(m.spawn, MAX_HP);
+        if (m.alive === 0) this.setDead(); // joined mid-round in Defusal: spectate until the next round
         return;
       case 'roster':
         return this.applyRoster(m.roster, m.mode, m.hostId);
@@ -175,7 +194,7 @@ export class OnlineMode implements GameMode {
         return;
       case 'kill': {
         const name = (id: string) => this.roster.find((r) => r.id === id)?.name ?? '?';
-        const team = (id: string) => (this.matchMode === 'tdm' ? this.roster.find((r) => r.id === id)?.team ?? null : null);
+        const team = (id: string) => (this.matchMode !== 'ffa' ? this.roster.find((r) => r.id === id)?.team ?? null : null);
         const mine = m.killer === this.localId || m.victim === this.localId;
         this.mhud.kill({
           killer: name(m.killer), killerTeam: team(m.killer), victim: name(m.victim), victimTeam: team(m.victim),
@@ -183,9 +202,8 @@ export class OnlineMode implements GameMode {
         });
         if (m.killer === this.localId) this.game.sfx.kill();
         if (m.victim === this.localId) {
-          this.alive = false;
-          this.mhud.health(0);
-          this.mhud.death(m.killer === this.localId ? '' : name(m.killer), RESPAWN_MS);
+          this.setDead();
+          if (!this.dz || this.dz.warmup) this.mhud.death(m.killer === this.localId ? '' : name(m.killer), RESPAWN_MS);
         }
         return;
       }
@@ -196,6 +214,20 @@ export class OnlineMode implements GameMode {
         this.onFatal?.(`Room ${this.room} is full (10 players max).`);
         return;
     }
+  }
+
+  private dzHost(): DefusalHost {
+    const self = this; // live getters: the client always sees current roster / alive state
+    return {
+      game: this.game, remotes: this.remotes,
+      get localId() { return self.localId; }, get roster() { return self.roster; }, get alive() { return self.alive; },
+      send: (m) => this.net.send(m), serverNow: () => this.serverNow(),
+    };
+  }
+
+  private setDead(): void {
+    this.alive = false;
+    this.mhud.health(0);
   }
 
   private spawnSelf(s: SpawnInfo, hp: number): void {
@@ -211,12 +243,18 @@ export class OnlineMode implements GameMode {
     this.roster = roster;
     this.matchMode = mode;
     this.hostId = hostId;
+    if (mode === 'defusal' && !this.dz) this.dz = new DefusalClient(this.dzHost());
+    else if (mode !== 'defusal' && this.dz) {
+      this.dz.dispose();
+      this.dz = null;
+    }
     this.remotes.setRoster(roster, mode, this.localId);
     const me = roster.find((r) => r.id === this.localId);
     if (me) {
       this.kills = me.kills;
       this.deaths = me.deaths;
-      this.game.hud.statsText(`${mode.toUpperCase()} · K ${this.kills} · D ${this.deaths}`);
+      const label = mode === 'defusal' ? `DEFUSAL · ${me.team === 'red' ? 'T' : 'CT'}` : mode.toUpperCase();
+      this.game.hud.statsText(`${label} · K ${this.kills} · D ${this.deaths}`);
     }
     this.onRoomChange?.();
   }

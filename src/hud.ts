@@ -1,4 +1,5 @@
 /** DOM HUD + ESC pause menu + persisted settings. DOM writes are change-gated. */
+import type { WeaponId } from './weaponDefs';
 
 export interface Settings {
   sensitivity: number; // CS-style: degrees per count = sensitivity * 0.022
@@ -94,10 +95,10 @@ export class Hud {
   }
 
   /** Slot strip: 1 RIFLE · 2 PISTOL · 3 KNIFE · 4 FLASH ×n · 5 AWP. */
-  slots(current: string, flashes: number): void {
+  slots(current: string, flashes: number, owns: (id: WeaponId) => boolean = () => true): void {
     const html = SLOT_NAMES.map(([id, label], i) => {
       const txt = id === 'flash' ? `${label} ×${flashes}` : label;
-      const cls = (id === current ? 'on' : '') + (id === 'flash' && flashes === 0 ? ' empty' : '');
+      const cls = (id === current ? 'on' : '') + (!owns(id) ? ' empty' : '');
       return `<span class="${cls}"><b>${i + 1}</b>${txt}</span>`;
     }).join('');
     this.set(this.slotsEl, html);

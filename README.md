@@ -55,17 +55,43 @@ Flashbang blind (each client, using the server's detonation point): under 24 m w
 sight; looking at it = full white for 1.8 s then a 2.2 s fade with ear ringing; turned more than 90°
 away = 0.4 s flash; behind a wall = nothing.
 
+## Bomb Defusal (`DEFUSAL`)
+
+Host picks **BOMB DEFUSAL** in the ESC room panel. Red = **T**, blue = **CT**. First to 7 rounds;
+sides (and money) swap after round 6; the match-end board shows for 6 s, then a new match starts.
+
+- **Rounds:** 5 s freeze (look + buy, no moving/shooting) → 1:55 live, no respawns → 4 s result banner.
+  T win: all CTs dead or the C4 explodes. CT win: all Ts dead (C4 not planted), defuse, or time runs out.
+- **C4:** a random T spawns with it (HUD `C4` badge). Hold **E** for 3.2 s inside site A (left lane) or
+  B (right lane); you can't move while planting. Dropped on death as a glowing box; any T within 1.5 m picks it up.
+  Planted → the top clock becomes a 40 s fuse with a blinking LED and faster beeps.
+  CTs hold **E** within 2 m for 10 s (5 s with a kit) to defuse; releasing E or walking away cancels.
+- **Economy:** $800 at the start of each half, Pistol + Knife. Kill $300, knife kill $1500, plant $300,
+  round win $3250, loss $1900 (+$500 per loss in a row, max $3400), cap $16000.
+  **B** (freeze time or the first 15 s of the round, in your spawn's buy zone): `1` AR-7 $2700 · `2` AWP $4750 ·
+  `3` Flashbang $200 (max 2) · `4` Defuse Kit $400 (CT only). Survivors keep their gear; the dead lose it.
+  The menu opens without releasing the mouse (keys only, no shooting while open); press Esc for a cursor
+  to click instead. A "Press B to Buy" tag shows while you can buy; pressing B elsewhere explains why not.
+- **Spectating:** dead players watch alive teammates in first person; Mouse 1 / Mouse 2 switch.
+- **Warmup:** until both sides have a player, people respawn freely and rounds don't count. Host can press
+  **START 1-PLAYER TEST ROUND** to play rounds alone (anyone may defuse in test rounds).
+
+Server: `server/defusal.ts` (round loop, economy, buy), `server/bomb.ts` (C4), `server/actions.ts`
+(state/shot/throw handlers). Client: `src/defusalClient.ts`, `src/hudDefusal.ts`, `src/buyMenu.ts`,
+`src/spectate.ts`, `src/c4.ts`, `src/bombsites.ts`. Shared rules: `src/defusalRules.ts`.
+
 ## Tests
 
 ```
 npm run test:math     # flash blind / grenade bounce / backstab / move speed (no server)
+npm run test:defusal  # full simulated Defusal match on a fake clock (no server)
 npm start             # then, in another terminal:
 npm run test:server   # AWP one-shot, knife slash/stab/backstab/reach, flashbang timing + limit
 ```
 
 ## Controls
 WASD move · Shift walk · Space jump · Ctrl or C crouch · Mouse1 fire · R reload · 1/2/Q weapons ·
-Tab scoreboard · Esc menu (sensitivity, volume, room/mode, leave).
+Tab scoreboard · Esc menu (sensitivity, volume, room/mode, leave) · Defusal: hold E plant/defuse, B buy.
 Browsers reserve Ctrl+W, so use C to crouch while holding W.
 
 ## Netcode
@@ -87,7 +113,7 @@ Browsers reserve Ctrl+W, so use C to crouch while holding W.
 | File | Role |
 |---|---|
 | `server/index.ts` | Node `http` + `ws`: `/health`, `/ws/<CODE>` rooms, static `dist/` with SPA fallback. |
-| `server/gameRoom.ts` | One in-memory room: roster, HP, hit validation, respawns, FFA/TDM, cleanup. |
+| `server/gameRoom.ts` | One in-memory room: roster, HP, respawns, FFA/TDM/Defusal, cleanup (injectable clock for tests). |
 | `render.yaml` | Render Blueprint (free web service, Singapore). |
 | `src/protocol.ts` | Shared message types, room codes, constants. |
 | `src/mapData.ts` | 3-lane map AABBs + offline/TDM/FFA spawns (pure data, shared with server). |

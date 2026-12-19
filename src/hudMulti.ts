@@ -87,16 +87,17 @@ export class MultiHud {
     this.board.style.display = visible ? 'block' : 'none';
     if (!visible) return;
     const sorted = [...roster].sort((a, b) =>
-      mode === 'tdm' && a.team !== b.team ? (a.team === 'red' ? -1 : 1) : b.kills - a.kills || a.deaths - b.deaths);
+      mode !== 'ffa' && a.team !== b.team ? (a.team === 'red' ? -1 : 1) : b.kills - a.kills || a.deaths - b.deaths);
     const key = JSON.stringify([sorted, mode, localId]);
     if (key === this.boardKey) return;
     this.boardKey = key;
     const teamScore = (t: Team) => roster.filter((r) => r.team === t).reduce((s, r) => s + r.kills, 0);
-    const head = mode === 'tdm'
-      ? `<span class="red">RED ${teamScore('red')}</span> · <span class="blue">${teamScore('blue')} BLUE</span>`
+    const label = (t: Team) => (mode === 'defusal' ? (t === 'red' ? 'T' : 'CT') : t.toUpperCase());
+    const head = mode === 'defusal' ? 'BOMB DEFUSAL'
+      : mode === 'tdm' ? `<span class="red">RED ${teamScore('red')}</span> · <span class="blue">${teamScore('blue')} BLUE</span>`
       : 'FREE-FOR-ALL';
     const rows = sorted.map((r) => `<tr class="${r.id === localId ? 'me' : ''}">
-      <td class="${mode === 'tdm' ? r.team : 'ffa'}">${esc(r.name)}</td><td>${mode === 'tdm' ? r.team.toUpperCase() : '—'}</td>
+      <td class="${mode !== 'ffa' ? r.team : 'ffa'}">${esc(r.name)}</td><td>${mode !== 'ffa' ? label(r.team) : '—'}</td>
       <td>${r.kills}</td><td>${r.deaths}</td><td>${r.ping}</td></tr>`).join('');
     this.board.innerHTML = `<div class="sbHead">ROOM ${esc(room)} · ${head} · ${roster.length}/10</div>
       <table><tr><th>NAME</th><th>TEAM</th><th>K</th><th>D</th><th>PING</th></tr>${rows}</table>`;

@@ -67,6 +67,7 @@ body { font: 13px/1.4 ui-monospace, Consolas, monospace; color: #eee; user-selec
 #menu button:disabled { opacity: .45; cursor: default; }
 #menu button.small { width: auto; padding: 4px 8px; margin: 0 0 0 8px; font-size: 11px; }
 #menu .row2, #lobby .row2 { display: flex; gap: 8px; }
+#menu .row2 button { flex: 1; min-width: 0; padding-left: 4px; padding-right: 4px; }
 #roomPanel { display: none; margin-bottom: 14px; padding-bottom: 6px; border-bottom: 1px solid #2a2f37; }
 .roomLine { margin-bottom: 10px; display: flex; align-items: center; }
 .roomLine b { margin-left: 8px; font-size: 22px; color: #ffd24a; letter-spacing: 4px; }
@@ -120,3 +121,47 @@ body { font: 13px/1.4 ui-monospace, Consolas, monospace; color: #eee; user-selec
 #scoreboard th { text-align: left; font-size: 11px; opacity: .6; padding: 4px 6px; }
 #scoreboard td { padding: 5px 6px; border-top: 1px solid #2a2f37; }
 #scoreboard tr.me td { background: rgba(255,210,74,.08); }
+
+/* ---------- Bomb Defusal ---------- */
+#dfTop { position: fixed; left: 50%; top: 6px; transform: translateX(-50%); display: flex; align-items: stretch; gap: 2px; }
+#dfTop .side { display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: rgba(0,0,0,.5); min-width: 92px; }
+#dfTop .side b { font-size: 24px; }
+#dfTop .side small { opacity: .75; font-weight: bold; }
+#dfTop .t { color: #ffa54a; justify-content: flex-end; }
+#dfTop .ct { color: #7fb2ff; }
+#dfTop .pips { display: flex; gap: 2px; }
+#dfTop .pips i { width: 5px; height: 14px; background: currentColor; opacity: .2; }
+#dfTop .pips i.on { opacity: 1; }
+#dfTop .mid { background: rgba(0,0,0,.65); padding: 2px 14px; text-align: center; min-width: 88px; }
+#dfTop .clock { font-size: 22px; font-weight: bold; }
+#dfTop .clock .urgent, #dfTop .clock .c4 { color: #ff5a4a; }
+#dfTop .clock .c4 { display: inline-flex; align-items: center; gap: 6px; }
+#dfTop .lbl { font-size: 10px; opacity: .7; letter-spacing: 1px; white-space: nowrap; }
+#dfBanner { position: fixed; left: 0; right: 0; top: 24%; text-align: center; }
+#dfBanner .big { display: inline-block; font-size: 34px; font-weight: bold; letter-spacing: 4px; padding: 6px 24px; background: rgba(0,0,0,.55); }
+#dfBanner .big.t { color: #ffa54a; } #dfBanner .big.ct { color: #7fb2ff; }
+#dfBanner .sub { font-size: 16px; margin-top: 6px; opacity: .9; }
+#dfProgress { position: fixed; left: 50%; top: 62%; transform: translateX(-50%); width: 260px; text-align: center; }
+#dfProgress .bar { height: 8px; background: rgba(0,0,0,.6); border: 1px solid rgba(255,255,255,.4); margin-top: 4px; }
+#dfProgress .bar div { height: 100%; background: #ffd24a; }
+#dfMoney { position: fixed; left: 20px; bottom: 64px; font-size: 18px; color: #9fe27a; display: flex; gap: 6px; align-items: center; }
+#dfMoney .badge { font-size: 11px; padding: 1px 6px; color: #111; font-weight: bold; }
+#dfMoney .badge.c4 { background: #ff7a4a; } #dfMoney .badge.kit { background: #7fb2ff; }
+#dfHint { position: fixed; left: 50%; top: 68%; transform: translateX(-50%); padding: 3px 10px; background: rgba(0,0,0,.45); white-space: nowrap; }
+#dfSpec { position: fixed; left: 50%; bottom: 120px; transform: translateX(-50%); padding: 6px 16px; background: rgba(0,0,0,.6); font-size: 15px; white-space: nowrap; }
+#buyMenu { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 50; background: rgba(0,0,0,.25); }
+#buyMenu .panel { width: 340px; background: rgba(12,14,18,.94); border: 1px solid #444; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+#buyMenu .head { font-weight: bold; letter-spacing: 2px; display: flex; justify-content: space-between; }
+#buyMenu .head span { color: #9fe27a; }
+#buyMenu button { display: grid; grid-template-columns: 22px 1fr auto; grid-template-rows: auto auto; text-align: left; gap: 0 8px;
+  font: inherit; color: #eee; background: #1d2128; border: 1px solid #333; padding: 6px 8px; cursor: pointer; }
+#buyMenu button:hover { border-color: #ffd24a; }
+#buyMenu button b { color: #ffd24a; } #buyMenu button em { font-style: normal; color: #9fe27a; }
+#buyMenu button small { grid-column: 2 / 4; color: #ff8a7a; font-size: 10px; }
+#buyMenu button.no { opacity: .45; }
+#buyMenu .closeBtn { display: block; text-align: center; margin-top: 4px; }
+#buyMenu .msg { text-align: center; }
+#dfBuyHint { position: fixed; left: 20px; bottom: 96px; font-size: 12px; padding: 2px 8px; background: rgba(0,0,0,.4); color: #ffd24a; opacity: .85; }
+#dfBuyHint b { display: inline-block; padding: 0 5px; margin-right: 6px; border: 1px solid #ffd24a; border-radius: 2px; }
+#dfToast { position: fixed; left: 50%; top: 74%; transform: translateX(-50%); padding: 6px 14px; background: rgba(120,20,15,.75);
+  border: 1px solid #ff8a7a; font-size: 14px; white-space: nowrap; z-index: 6; }

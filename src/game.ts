@@ -41,6 +41,14 @@ export interface GameMode {
   frame(dt: number, alpha: number): void;
   statusText(): string;
   dispose(): void;
+  /** Defusal FREEZE / planting: no movement or firing (looking around still works). */
+  readonly frozen?: boolean;
+  /** Spectator camera override (dead in Defusal); null = own view. */
+  camera?(): { pos: Vec3; yaw: number; pitch: number } | null;
+  /** Mode keys (e.g. B = buy menu); return true if consumed. */
+  onKey?(code: string): boolean;
+  /** True while a mode overlay (buy menu) owns the unlocked pointer: no ESC menu. */
+  readonly menuSuppressed?: boolean;
 }
 
 export class Game {
@@ -85,6 +93,7 @@ export class Game {
       innerWidth / innerHeight,
     );
     this.input.onPress = (code) => {
+      if (this.mode?.onKey?.(code)) return;
       if (!this.mode?.canAct) return;
       const slot = /^Digit([1-5])$/.exec(code);
       if (slot) this.weapons.switchTo(SLOTS[Number(slot[1]) - 1]);
@@ -93,12 +102,15 @@ export class Game {
       else if (code === 'KeyQ') this.weapons.toggleLast();
       else if (code === 'KeyR') this.weapons.reload();
     };
-    addEventListener('resize', () => {
+    const fit = () => { // canvas exactly fills the viewport (HUD and crosshair are viewport-anchored)
+      if (renderer.domElement.width === innerWidth && renderer.domElement.height === innerHeight) return;
       renderer.setSize(innerWidth, innerHeight);
       this.camera.aspect = innerWidth / innerHeight;
       this.camera.updateProjectionMatrix();
       this.weapons.resize(this.camera.aspect);
-    });
+    };
+    addEventListener('resize', fit);
+    new ResizeObserver(fit).observe(document.documentElement); // also catches zoom / emulation without 'resize'
     this.player.spawn(MAP.playerSpawns[0]);
     requestAnimationFrame((t) => this.frame(t));
   }
@@ -179,13 +191,13 @@ export class Game {
 
   private fixedTick(mode: GameMode): void {
     this.tickCount++;
-    const active = this.input.locked && mode.canAct;
+    const active = this.input.locked && mode.canAct && !mode.frozen;
     const p = this.player;
     p.speedScale = this.weapons.moveMult;
     p.fixedUpdate(active ? this.input.move() : NO_INPUT, TICK);
     this.weapons.tick(TICK, {
-      trigger: active && this.input.mouseDown,
-      secondary: active && this.input.rightDown,
+      trigger: active && !mode.menuSuppressed && this.input.mouseDown, // no shooting while the buy menu is up
+      secondary: active && !mode.menuSuppressed && this.input.rightDown,
       eye: p.eyePosition(1),
       yaw: p.yaw,
       pitch: p.pitch,
@@ -231,9 +243,11 @@ export class Game {
     }
     const alpha = this.acc / TICK;
 
-    const eye = p.eyePosition(alpha);
+    const spec = mode?.camera?.() ?? null; // dead in Defusal: look through a teammate's eyes
+    const eye = spec ? spec.pos : p.eyePosition(alpha);
     this.camera.position.set(eye[0], eye[1], eye[2]);
-    this.camera.rotation.set(p.pitch + this.weapons.punchPitch, p.yaw + this.weapons.punchYaw, 0);
+    if (spec) this.camera.rotation.set(spec.pitch, spec.yaw, 0);
+    else this.camera.rotation.set(p.pitch + this.weapons.punchPitch, p.yaw + this.weapons.punchYaw, 0);
     const scoped = !!mode?.canAct && this.weapons.zoom > 0;
     this.hud.scope(scoped);
     const fov = (scoped && this.weapons.fov) || BASE_FOV;
@@ -249,7 +263,7 @@ export class Game {
     this.blind.frame(dt);
     const w = this.weapons;
     this.hud.weapon(w.def.name, w.ammoLabel, w.reloadProgress);
-    this.hud.slots(w.current, w.flashbangs);
+    this.hud.slots(w.current, w.flashbangs, (id) => w.owns(id));
     this.hud.frame(dt, p.horizontalSpeed, mode?.statusText() ?? '');
 
     const r = this.renderer;

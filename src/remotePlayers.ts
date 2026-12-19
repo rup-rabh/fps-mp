@@ -43,6 +43,8 @@ class Remote {
   fall = 0;
   team: Team = 'red';
   weapon: WeaponId = 'rifle';
+  yaw = 0;
+  pitch = 0;
   readonly flash: THREE.Mesh;
   flashT = 0;
   private tagKey = '';
@@ -93,8 +95,12 @@ class Remote {
   }
 }
 
+/** What a spectator camera needs: the interpolated (rendered) pose of a remote player. */
+export interface RemoteView { p: Vec3; yaw: number; pitch: number; crouch: number; alive: boolean }
+
 export class RemotePlayers {
   private readonly remotes = new Map<string, Remote>();
+  private hidden: string | null = null; // spectated player: their body would block the camera
 
   constructor(private readonly scene: THREE.Scene) {}
 
@@ -116,7 +122,7 @@ export class RemotePlayers {
         this.scene.add(r.group);
       }
       r.team = e.team;
-      r.setLook(e.name, mode === 'tdm' ? COLORS[e.team] : COLORS.ffa);
+      r.setLook(e.name, mode !== 'ffa' ? COLORS[e.team] : COLORS.ffa);
     }
   }
 
@@ -162,6 +168,8 @@ export class RemotePlayers {
       if (alive && !r.alive) r.fall = 0; // respawned
       r.alive = alive;
       r.shown = p;
+      r.yaw = yaw;
+      r.pitch = pitch;
       r.crouch += ((k < 0.5 ? a.c : b.c) - r.crouch) * Math.min(1, dt * 14);
       this.pose(r, yaw, pitch, dt);
     }
@@ -182,7 +190,7 @@ export class RemotePlayers {
 
   private pose(r: Remote, yaw: number, pitch: number, dt: number): void {
     const bh = HITBOX.standBody + (HITBOX.crouchBody - HITBOX.standBody) * r.crouch;
-    r.group.visible = true;
+    r.group.visible = r.id !== this.hidden;
     r.group.position.set(r.shown[0], r.shown[1], r.shown[2]);
     r.body.scale.y = bh;
     r.head.position.y = bh + HITBOX.gap;
@@ -203,10 +211,21 @@ export class RemotePlayers {
     const out: HitTarget[] = [];
     for (const r of this.remotes.values()) {
       if (!r.alive || !r.group.visible) continue;
-      if (mode === 'tdm' && r.team === localTeam) continue;
+      if (mode !== 'ffa' && r.team === localTeam) continue;
       out.push(...hitboxesFor(r.id, r.shown, r.crouch > 0.5));
     }
     return out;
+  }
+
+  view(id: string): RemoteView | null {
+    const r = this.remotes.get(id);
+    if (!r || !r.buffer.length) return null;
+    return { p: r.shown, yaw: r.yaw, pitch: r.pitch, crouch: r.crouch, alive: r.alive };
+  }
+
+  /** Hide one player's model (first-person spectating), or none. */
+  hide(id: string | null): void {
+    this.hidden = id;
   }
 
   /** World position of a remote player's gun tip (as rendered), for tracers. */

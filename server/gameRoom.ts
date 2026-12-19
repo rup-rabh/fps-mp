@@ -1,34 +1,45 @@
 /**
  * One instance per room code (in memory). Holds authoritative HP, scores,
- * teams and respawns. Movement is client-authoritative (sanity-checked);
- * shots are client-reported and re-validated here against a short history
- * of the target's positions (lightweight lag compensation) + world occlusion.
+ * teams and respawns for FFA / TDM, and hosts the Bomb Defusal round loop
+ * (defusal.ts) when that mode is selected. Gameplay message handlers live in
+ * actions.ts; hit validation in combat.ts.
  */
+import { MAP, type SpawnPoint } from '../src/mapData';
+import { WEAPONS } from '../src/weaponDefs';
+import { BUY_ORDER, DEFUSAL } from '../src/defusalRules';
+import {
+  MATCH_MODES, MAX_HP, MAX_PLAYERS, RESPAWN_MS, SNAPSHOT_HZ, decode, encode, sanitizeName,
+  type ClientMsg, type MatchMode, type RosterEntry, type ServerMsg, type SnapPlayer, type Team,
+} from '../src/protocol';
+import { FlashQueue, chooseSpawn, type Player, type RoomCtx } from './combat';
+import { onShot, onState, onThrow } from './actions';
+import { Defusal } from './defusal';
 
 /** Transport-agnostic socket handle (the Node `ws` server adapts to this). */
 export interface Connection { readonly id: string; send(data: string): void; close(code: number, reason: string): void }
-import { MAP, type SpawnPoint } from '../src/mapData';
-import { WEAPONS } from '../src/weaponDefs';
-import { PLAYER_CFG } from '../src/playerController';
-import {
-  MAX_HP, MAX_PLAYERS, RESPAWN_MS, SNAPSHOT_HZ, decode, encode, isVec3, sanitizeName,
-  type ClientMsg, type MatchMode, type RosterEntry, type ServerMsg, type SnapPlayer, type Team,
-} from '../src/protocol';
-import { FlashQueue, HISTORY_MS, chooseSpawn, minShotGap, resolveHit, shotEnd, type Player } from './combat';
 
-const MAX_ORIGIN_ERROR = 1.5; // shot origin vs last known eye position (m)
+export interface RoomOptions {
+  now?: () => number; // injectable clock (tests run whole rounds instantly)
+  autoTick?: boolean; // false: the caller drives tick() (tests)
+}
 
-export class GameRoom {
-  private players = new Map<string, Player>();
-  private mode: MatchMode = 'ffa';
+export class GameRoom implements RoomCtx {
+  readonly players = new Map<string, Player>();
+  mode: MatchMode = 'ffa';
+  defusal: Defusal | null = null;
   private hostId = '';
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastRoster = 0;
   private readonly conns = new Set<Connection>();
   private readonly flashes = new FlashQueue();
+  readonly now: () => number;
+  private readonly autoTick: boolean;
 
   /** `onEmpty` fires once the last socket closes; the owner then drops the room. */
-  constructor(readonly code: string, private readonly onEmpty: (room: GameRoom) => void) {}
+  constructor(readonly code: string, private readonly onEmpty: (room: GameRoom) => void, opts: RoomOptions = {}) {
+    this.now = opts.now ?? Date.now;
+    this.autoTick = opts.autoTick ?? true;
+  }
 
   get connectionCount(): number { return this.conns.size; }
 
@@ -42,21 +53,32 @@ export class GameRoom {
     if (m.t === 'join') return this.join(conn, m.name);
     const p = this.players.get(conn.id);
     if (!p || p.conn !== conn) return;
+    const host = p.id === this.hostId;
     switch (m.t) {
-      case 'state': return this.onState(p, m);
-      case 'shot': return this.onShot(p, m);
-      case 'throw': return this.onThrow(p, m);
+      case 'state': return onState(this, p, m);
+      case 'shot': return onShot(this, p, m);
+      case 'throw': return onThrow(this, this.flashes, p, m);
       case 'ping':
         if (typeof m.rtt === 'number') p.ping = Math.max(0, Math.min(9999, Math.round(m.rtt)));
-        return this.send(conn, { t: 'pong', ts: m.ts });
+        return this.send(p, { t: 'pong', ts: m.ts });
       case 'mode':
-        if (p.id === this.hostId && (m.mode === 'ffa' || m.mode === 'tdm') && m.mode !== this.mode) this.setMode(m.mode);
+        if (host && MATCH_MODES.includes(m.mode) && m.mode !== this.mode) this.setMode(m.mode);
         return;
+      case 'solo':
+        if (host) this.defusal?.setSolo(m.on === true);
+        return;
+      case 'buy':
+        if (BUY_ORDER.includes(m.item)) this.defusal?.buy(p, m.item);
+        return;
+      case 'use':
+        return this.defusal?.use(p, m.on === true);
       case 'team':
-        if (this.mode !== 'tdm') return;
+        if (this.mode === 'ffa') return;
+        if (p.alive) {
+          this.kill(p); // switching team costs a respawn, no death counted
+          p.deaths = Math.max(0, p.deaths - 1);
+        }
         p.team = p.team === 'red' ? 'blue' : 'red';
-        this.kill(p); // switching team costs a respawn, no death counted
-        p.deaths = Math.max(0, p.deaths - 1);
         return this.broadcastRoster();
     }
   }
@@ -74,7 +96,41 @@ export class GameRoom {
     this.players.clear();
     this.conns.clear();
     this.flashes.clear();
+    this.defusal = null;
     this.onEmpty(this);
+  }
+
+  // ---------- RoomCtx ----------
+
+  broadcast(m: ServerMsg): void {
+    const data = encode(m);
+    for (const p of this.players.values()) p.conn.send(data);
+  }
+
+  send(p: Player, m: ServerMsg): void {
+    p.conn.send(encode(m));
+  }
+
+  kill(p: Player): void {
+    p.alive = false;
+    p.hp = 0;
+    p.deaths++;
+    p.respawnAt = this.now() + (this.defusal?.respawnDelay() ?? RESPAWN_MS);
+    this.defusal?.onDeath(p);
+  }
+
+  respawn(p: Player): void {
+    p.alive = true;
+    p.hp = MAX_HP;
+    p.life++;
+    if (!this.defusal || this.defusal.warmup) p.flashes = WEAPONS.flash.magSize; // Defusal: bought, not free
+    p.history = [];
+    this.placeAtSpawn(p);
+    this.broadcast({ t: 'spawn', id: p.id, spawn: { p: p.p, yaw: p.yaw, life: p.life }, hp: p.hp });
+  }
+
+  rosterChanged(): void {
+    this.broadcastRoster();
   }
 
   // ---------- membership ----------
@@ -82,7 +138,7 @@ export class GameRoom {
   private join(conn: Connection, rawName: unknown): void {
     const existing = this.players.get(conn.id);
     if (!existing && this.players.size >= MAX_PLAYERS) {
-      this.send(conn, { t: 'full' });
+      conn.send(encode({ t: 'full' } satisfies ServerMsg));
       conn.close(4000, 'room full');
       return;
     }
@@ -91,22 +147,29 @@ export class GameRoom {
     const p: Player = {
       conn, id: conn.id, name: sanitizeName(rawName), team, hp: MAX_HP, alive: true, life: 1,
       kills: existing?.kills ?? 0, deaths: existing?.deaths ?? 0, ping: 0,
-      p: [0, 0, 0], yaw: 0, pitch: 0, c: false, w: 'rifle', history: [], respawnAt: 0, lastShot: 0, lastThrow: 0, flashes: WEAPONS.flash.magSize, stateAt: 0,
+      p: [0, 0, 0], yaw: 0, pitch: 0, c: false, w: 'rifle', history: [], respawnAt: 0, lastShot: 0, lastThrow: 0,
+      flashes: WEAPONS.flash.magSize, money: DEFUSAL.startMoney, primary: null, kit: false, stateAt: 0,
     };
     this.players.set(p.id, p);
     if (!this.hostId || !this.players.has(this.hostId)) this.hostId = p.id;
     this.placeAtSpawn(p);
-    this.send(conn, {
+    this.defusal?.onJoin(p);
+    this.send(p, {
       t: 'welcome', id: p.id, spawn: { p: p.p, yaw: p.yaw, life: p.life }, mode: this.mode,
-      hostId: this.hostId, roster: this.roster(),
+      hostId: this.hostId, roster: this.roster(), alive: p.alive ? 1 : 0,
     });
     this.broadcastRoster();
-    this.timer ??= setInterval(() => this.tick(), 1000 / SNAPSHOT_HZ);
+    if (this.defusal) {
+      this.defusal.sendLoadout(p);
+      this.send(p, { t: 'round', r: this.defusal.state() });
+    }
+    if (this.autoTick) this.timer ??= setInterval(() => this.tick(), 1000 / SNAPSHOT_HZ);
   }
 
   private leave(conn: Connection): void {
     const p = this.players.get(conn.id);
     if (!p || p.conn !== conn) return; // stale close after a reconnect
+    this.defusal?.onLeave(p);
     this.players.delete(p.id);
     if (this.hostId === p.id) this.hostId = this.players.keys().next().value ?? '';
     if (this.players.size === 0 && this.timer) {
@@ -122,117 +185,41 @@ export class GameRoom {
     for (const p of this.players.values()) {
       p.team = i++ % 2 === 0 ? 'red' : 'blue';
       p.kills = p.deaths = 0;
-      this.respawn(p);
     }
+    this.defusal = mode === 'defusal' ? new Defusal(this) : null;
+    for (const p of this.players.values()) this.respawn(p);
     this.broadcastRoster();
+    if (this.defusal) for (const p of this.players.values()) this.defusal.sendLoadout(p);
   }
 
-  // ---------- gameplay ----------
-
-  private onState(p: Player, m: Extract<ClientMsg, { t: 'state' }>): void {
-    if (!p.alive || m.life !== p.life || !isVec3(m.p)) return;
-    const { x: hx, z: hz } = MAP.halfExtents;
-    if (Math.abs(m.p[0]) > hx + 1 || Math.abs(m.p[2]) > hz + 1 || m.p[1] < -40 || m.p[1] > 20) return;
-    p.p = m.p;
-    p.yaw = Number(m.y) || 0;
-    p.pitch = Number(m.x) || 0;
-    p.c = m.c === 1;
-    p.w = m.w in WEAPONS ? m.w : 'rifle';
-    const now = Date.now();
-    p.stateAt = now;
-    p.history.push({ t: now, p: m.p, c: p.c });
-    while (p.history.length && p.history[0].t < now - HISTORY_MS) p.history.shift();
-  }
-
-  private originOk(s: Player, o: [number, number, number]): boolean {
-    const eyeY = s.p[1] + (s.c ? PLAYER_CFG.crouchEye : PLAYER_CFG.standEye);
-    return Math.hypot(o[0] - s.p[0], o[1] - eyeY, o[2] - s.p[2]) <= MAX_ORIGIN_ERROR;
-  }
-
-  private onShot(s: Player, m: Extract<ClientMsg, { t: 'shot' }>): void {
-    const def = WEAPONS[m.w];
-    if (!s.alive || !def || def.kind === 'grenade' || !isVec3(m.o) || !isVec3(m.d)) return;
-    const len = Math.hypot(m.d[0], m.d[1], m.d[2]);
-    if (len < 0.5 || len > 1.5) return;
-    const d: [number, number, number] = [m.d[0] / len, m.d[1] / len, m.d[2] / len];
-    const heavy = def.kind === 'melee' && m.h === 1;
-    const now = Date.now();
-    if (now - s.lastShot < minShotGap(def, heavy)) return;
-    s.lastShot = now;
-    if (!this.originOk(s, m.o)) return;
-
-    const t = m.hit ? this.players.get(m.hit.id) : undefined;
-    const valid = t && t.alive && t.id !== s.id && !(this.mode === 'tdm' && t.team === s.team);
-    const res = valid ? resolveHit(s, t, m.o, d, def, m.hit!.part === 'head' ? 'head' : 'body', heavy) : null;
-
-    const e = shotEnd(m.o, d, def.range, res?.t ?? null);
-    const shot = encode({ t: 'shot', id: s.id, o: m.o, d, w: def.id, e, h: heavy ? 1 : undefined } satisfies ServerMsg);
-    for (const p of this.players.values()) if (p !== s) p.conn.send(shot);
-    if (!t || !res) return;
-
-    const head = res.part === 'head' && def.kind !== 'melee';
-    t.hp = Math.max(0, t.hp - res.dmg);
-    this.broadcastMsg({ t: 'hit', shooter: s.id, target: t.id, dmg: res.dmg, head, hp: t.hp, from: m.o });
-    if (t.hp <= 0) {
-      this.kill(t);
-      s.kills++;
-      this.broadcastMsg({ t: 'kill', killer: s.id, victim: t.id, w: def.id, head });
-      this.broadcastRoster();
-    }
-  }
-
-  /** Flashbang: 2 per life, rate-limited; landing spot simulated now, detonation broadcast in tick(). */
-  private onThrow(s: Player, m: Extract<ClientMsg, { t: 'throw' }>): void {
-    if (!s.alive || s.flashes <= 0 || !isVec3(m.o) || !isVec3(m.d)) return;
-    const len = Math.hypot(m.d[0], m.d[1], m.d[2]);
-    const now = Date.now();
-    if (len < 0.5 || len > 1.5 || now - s.lastThrow < WEAPONS.flash.fireInterval * 500 || !this.originOk(s, m.o)) return;
-    s.lastThrow = now;
-    s.flashes--;
-    const d: [number, number, number] = [m.d[0] / len, m.d[1] / len, m.d[2] / len];
-    this.flashes.add(s.id, m.o, d, now);
-    const msg = encode({ t: 'throw', id: s.id, o: m.o, d } satisfies ServerMsg);
-    for (const p of this.players.values()) if (p !== s) p.conn.send(msg);
-  }
-
-  private kill(p: Player): void {
-    p.alive = false;
-    p.hp = 0;
-    p.deaths++;
-    p.respawnAt = Date.now() + RESPAWN_MS;
-  }
-
-  private respawn(p: Player): void {
-    p.alive = true;
-    p.hp = MAX_HP;
-    p.life++;
-    p.flashes = WEAPONS.flash.magSize;
-    p.history = [];
-    this.placeAtSpawn(p);
-    this.broadcastMsg({ t: 'spawn', id: p.id, spawn: { p: p.p, yaw: p.yaw, life: p.life }, hp: p.hp });
-  }
-
-  /** Spawn point that maximizes distance to the nearest living enemy. */
+  /** FFA: farthest from enemies. TDM / Defusal: own side, never on top of a teammate. */
   private placeAtSpawn(p: Player): void {
-    const pool: SpawnPoint[] = this.mode === 'tdm' ? MAP.teamSpawns[p.team] : MAP.ffaSpawns;
-    const enemies = [...this.players.values()]
-      .filter((o) => o !== p && o.alive && (this.mode === 'ffa' || o.team !== p.team))
-      .map((o) => o.p);
-    const best = chooseSpawn(pool, enemies);
+    const team = this.mode !== 'ffa';
+    const pool: SpawnPoint[] = team ? MAP.teamSpawns[p.team] : MAP.ffaSpawns;
+    const others = [...this.players.values()].filter((o) => o !== p && o.alive);
+    const enemies = others.filter((o) => this.mode === 'ffa' || o.team !== p.team).map((o) => o.p);
+    let best = chooseSpawn(pool, enemies);
+    if (team) {
+      const mates = others.filter((o) => o.team === p.team);
+      const free = pool.filter((s) => mates.every((o) => Math.hypot(s.pos[0] - o.p[0], s.pos[2] - o.p[2]) > 1.5));
+      if (free.length) best = free[Math.floor(Math.random() * free.length)];
+    }
     p.p = [...best.pos];
     p.yaw = best.yaw;
-    p.stateAt = Date.now();
+    p.stateAt = this.now();
   }
 
-  private tick(): void {
-    const now = Date.now();
+  /** 20 Hz: respawns, snapshot, flashbang fuses, Defusal round loop. */
+  tick(): void {
+    const now = this.now();
     const snap: SnapPlayer[] = [];
     for (const p of this.players.values()) {
       if (!p.alive && now >= p.respawnAt) this.respawn(p);
       snap.push({ id: p.id, p: p.p, y: p.yaw, x: p.pitch, c: p.c ? 1 : 0, w: p.w, a: p.alive ? 1 : 0, t: p.stateAt || now });
     }
-    this.broadcastMsg({ t: 'snap', time: now, players: snap });
-    for (const f of this.flashes.due(now)) this.broadcastMsg({ t: 'flash', id: f.id, p: f.p });
+    this.broadcast({ t: 'snap', time: now, players: snap });
+    for (const f of this.flashes.due(now)) this.broadcast({ t: 'flash', id: f.id, p: f.p });
+    this.defusal?.tick(now);
     if (now - this.lastRoster > 2000) this.broadcastRoster(); // refresh pings
   }
 
@@ -251,16 +238,7 @@ export class GameRoom {
   }
 
   private broadcastRoster(): void {
-    this.lastRoster = Date.now();
-    this.broadcastMsg({ t: 'roster', mode: this.mode, hostId: this.hostId, roster: this.roster() });
-  }
-
-  private broadcastMsg(m: ServerMsg): void {
-    const data = encode(m);
-    for (const p of this.players.values()) p.conn.send(data);
-  }
-
-  private send(conn: Connection, m: ServerMsg): void {
-    conn.send(encode(m));
+    this.lastRoster = this.now();
+    this.broadcast({ t: 'roster', mode: this.mode, hostId: this.hostId, roster: this.roster() });
   }
 }

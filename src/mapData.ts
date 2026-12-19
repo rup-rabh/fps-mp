@@ -17,6 +17,12 @@ export interface MapBox {
   kind: BoxKind;
 }
 
+/** Axis-aligned trigger volume (no collision): bombsites, buy zones. */
+export interface Zone {
+  min: Vec3;
+  max: Vec3;
+}
+
 export interface SpawnPoint {
   pos: Vec3; // feet position
   yaw: number; // radians, 0 = looking toward -Z
@@ -38,6 +44,8 @@ export interface MapData {
   teamSpawns: { red: SpawnPoint[]; blue: SpawnPoint[] }; // TDM: red at -Z, blue at +Z
   ffaSpawns: SpawnPoint[]; // FFA: everywhere
   botSpawns: BotSpawn[];
+  bombsites: { A: Zone; B: Zone }; // Bomb Defusal plant zones
+  buyZones: { red: Zone; blue: Zone }; // T (red, -Z) and CT (blue, +Z) spawn / buy areas
 }
 
 const HX = 24; // half-width (x)
@@ -127,4 +135,13 @@ export const MAP: MapData = {
     { pos: [16, 0, 26], strafeAxis: null, strafeRange: 0, strafeSpeed: 0 }, // right lane, holding
     { pos: [12, 0, 0], strafeAxis: 'z', strafeRange: 4, strafeSpeed: 3 }, // right connector, peeking
   ],
+  // Sites sit in the side lanes on the CT (+Z) half; flat open floor, clear of crates and cover.
+  bombsites: {
+    A: { min: [-22, -0.5, 16], max: [-11, 3, 26] }, // left lane
+    B: { min: [11, -0.5, 16], max: [22, 3, 26] }, // right lane
+  },
+  buyZones: {
+    red: { min: [-HX, -0.5, -HZ], max: [HX, 3, -28] },
+    blue: { min: [-HX, -0.5, 28], max: [HX, 3, HZ] },
+  },
 };
