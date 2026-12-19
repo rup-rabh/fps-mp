@@ -10,8 +10,9 @@ export type Side = 'T' | 'CT';
 export type Phase = 'warmup' | 'freeze' | 'live' | 'end' | 'matchEnd';
 export type BombStatus = 'none' | 'carried' | 'dropped' | 'planted' | 'defused' | 'exploded';
 export type SiteId = 'A' | 'B';
-export type BuyItem = 'rifle' | 'awp' | 'flash' | 'kit';
+export type BuyItem = 'rifle' | 'awp' | 'deagle' | 'flash' | 'smoke' | 'he' | 'kit';
 export type Primary = 'rifle' | 'awp' | null;
+export type Secondary = 'pistol' | 'deagle';
 
 export const DEFUSAL = {
   freezeMs: 5000,
@@ -35,13 +36,27 @@ export const DEFUSAL = {
   lossBonusStep: 500,
   lossRewardMax: 3400,
   maxFlashes: 2,
+  maxSmokes: 1,
+  maxHes: 1,
 } as const;
 
-export const PRICES: Record<BuyItem, number> = { rifle: 2700, awp: 4750, flash: 200, kit: 400 };
+export const PRICES: Record<BuyItem, number> = { rifle: 2700, awp: 4750, deagle: 700, flash: 200, smoke: 300, he: 300, kit: 400 };
 export const BUY_LABELS: Record<BuyItem, string> = {
-  rifle: 'AR-7 Rifle', awp: 'AWP Sniper', flash: 'Flashbang', kit: 'Defuse Kit',
+  rifle: 'AR-7 Rifle', awp: 'AWP Sniper', deagle: 'D-50 Deagle', flash: 'Flashbang', smoke: 'Smoke Grenade', he: 'HE Grenade',
+  kit: 'Defuse Kit',
 };
-export const BUY_ORDER: readonly BuyItem[] = ['rifle', 'awp', 'flash', 'kit'];
+export const BUY_ORDER: readonly BuyItem[] = ['rifle', 'awp', 'deagle', 'flash', 'smoke', 'he', 'kit'];
+
+/** What a player carries in Defusal (server Player and the client loadout share these fields). */
+export interface Gear { primary: Primary; secondary: Secondary; flashes: number; smokes: number; hes: number; kit: boolean }
+
+/** Died (or a new half): back to the P-12 + knife. */
+export function stripGear(g: Gear): void {
+  g.primary = null;
+  g.secondary = 'pistol';
+  g.flashes = g.smokes = g.hes = 0;
+  g.kit = false;
+}
 
 export const sideOf = (team: Team): Side => (team === 'red' ? 'T' : 'CT');
 export const teamOf = (side: Side): Team => (side === 'T' ? 'red' : 'blue');
@@ -76,12 +91,15 @@ export interface BuyContext {
   inZone: boolean;
   money: number;
   primary: Primary;
+  secondary: Secondary;
   flashes: number;
+  smokes: number;
+  hes: number;
   kit: boolean;
 }
 
 /** Can the buy window be used at all right now? (phase, time, alive, zone) */
-export function buyWindowReason(c: Omit<BuyContext, 'money' | 'primary' | 'flashes' | 'kit' | 'side'>): string | null {
+export function buyWindowReason(c: Pick<BuyContext, 'phase' | 'now' | 'liveAt' | 'alive' | 'inZone'>): string | null {
   if (!c.alive) return 'You are dead';
   const open = c.phase === 'freeze' || (c.phase === 'live' && c.now - c.liveAt <= DEFUSAL.buyWindowMs);
   if (!open) return 'Buy time is over';
@@ -97,6 +115,9 @@ export function buyReason(item: BuyItem, c: BuyContext): string | null {
   if (item === 'kit' && c.side !== 'CT') return 'CT only';
   if (item === 'kit' && c.kit) return 'Already have a kit';
   if (item === 'flash' && c.flashes >= DEFUSAL.maxFlashes) return 'Max 2 flashbangs';
+  if (item === 'smoke' && c.smokes >= DEFUSAL.maxSmokes) return 'Max 1 smoke';
+  if (item === 'he' && c.hes >= DEFUSAL.maxHes) return 'Max 1 HE grenade';
+  if (item === 'deagle' && c.secondary === 'deagle') return 'Already owned';
   if ((item === 'rifle' || item === 'awp') && c.primary === item) return 'Already owned';
   if (c.money < PRICES[item]) return 'Insufficient funds';
   return null;

@@ -13,6 +13,9 @@ import { DefusalHud } from './hudDefusal';
 import { C4Model } from './c4';
 import { REACH } from './spatialMath';
 import { BuyMenu } from './buyMenu';
+import { MvpBanner } from './mvpBanner';
+import { DROP_NAMES, DropsVisuals } from './dropsVisuals';
+import { RoundCues } from './roundCues';
 import { Spectator, type CamPose } from './spectate';
 import { buildBombsites, animateBombsites } from './bombsites';
 import type * as THREE from 'three';
@@ -34,8 +37,13 @@ const fmt = (ms: number) => {
 
 export class DefusalClient {
   r: RoundState | null = null;
-  l: Loadout = { money: DEFUSAL.startMoney, primary: null, flashes: 0, kit: false, bomb: false, free: true };
+  l: Loadout = {
+    money: DEFUSAL.startMoney, primary: null, secondary: 'pistol', flashes: 0, smokes: 0, hes: 0, kit: false, bomb: false, free: true,
+  };
   private readonly hud = new DefusalHud();
+  private readonly mvp = new MvpBanner();
+  private readonly drops: DropsVisuals; // guns on the floor (G / E)
+  private readonly cues: RoundCues; // round-start / halftime / bomb banners
   private readonly c4: C4Model;
   private readonly buy: BuyMenu;
   private readonly spec: Spectator;
@@ -52,6 +60,8 @@ export class DefusalClient {
     this.c4 = new C4Model(g.scene, g.sfx);
     this.buy = new BuyMenu((item) => host.send({ t: 'buy', item }), (gesture) => this.afterBuyClose(gesture));
     this.spec = new Spectator(host.remotes);
+    this.drops = new DropsVisuals(g.scene);
+    this.cues = new RoundCues(g.sfx);
     this.sites = this.buildSites();
   }
 
@@ -76,11 +86,17 @@ export class DefusalClient {
         if (key && key !== this.lastWinKey) g.sfx.roundEnd(m.r.win!.side === this.side);
         this.lastWinKey = key;
         if (m.r.phase !== 'freeze' && m.r.phase !== 'live') this.buy.close(false);
+        this.drops.sync(m.r.drops ?? []);
+        this.cues.round(m.r, this.side);
         return true;
       }
       case 'loadout':
         this.l = m.l;
-        g.weapons.setLoadout(m.l.free ? null : { primary: m.l.primary, flashes: m.l.flashes });
+        g.weapons.setLoadout(m.l.free ? null : m.l);
+        return true;
+      case 'dropev':
+        this.hud.toast(`${m.kind === 'pick' ? 'Picked up' : 'Dropped'} ${DROP_NAMES[m.w]}`, 1.6);
+        g.sfx.switchWeapon();
         return true;
       case 'buyres':
         this.buy.result(m.ok, m.item, m.reason);
@@ -92,6 +108,7 @@ export class DefusalClient {
         else if (m.ev === 'planted' && m.p) g.sfx.beepAt(m.p, REACH.c4Planted, 2400, 0.25, 0.5);
         else if (m.ev === 'defused') { g.sfx.beep(1200, 0.12, 0.3); g.sfx.beep(1800, 0.2, 0.3); }
         else if (m.ev === 'exploded' && m.p) { g.sfx.explosionAt(m.p); g.effects.flashBurst(m.p); }
+        this.cues.c4(m.ev, m.p ? siteAt(g.map, m.p) : null);
         return true;
       }
       case 'hit':
@@ -128,6 +145,8 @@ export class DefusalClient {
   /** Keys while pointer-locked. B opens the menu in place (pointer stays locked) or explains why not. */
   onKey(code: string): boolean {
     if (this.buy.handleKey(code)) return true;
+    if (code === 'KeyG' && !this.warmup) { this.host.send({ t: 'drop' }); return true; }
+    if (code === 'KeyE' && this.drops.near && this.r && !this.canUseHere()) this.host.send({ t: 'pickup', id: this.drops.near.id }); // the C4 comes first
     if (code !== 'KeyB') return false;
     const why = this.buyBlocked();
     if (why) this.hud.toast(why, 2);
@@ -149,7 +168,8 @@ export class DefusalClient {
     return {
       side: this.side, phase: r.phase, now: this.host.serverNow(), liveAt: r.liveAt, alive: this.host.alive,
       inZone: inBuyZone(this.host.game.map, this.host.game.player.pos, this.side),
-      money: this.l.money, primary: this.l.primary, flashes: this.l.flashes, kit: this.l.kit,
+      money: this.l.money, primary: this.l.primary, secondary: this.l.secondary, flashes: this.l.flashes,
+      smokes: this.l.smokes, hes: this.l.hes, kit: this.l.kit,
     };
   }
 
@@ -183,7 +203,9 @@ export class DefusalClient {
       aliveCT: r.alive.CT, playersCT: r.players.CT, label,
     });
 
-    if (r.phase === 'matchEnd' && r.matchWinner) this.hud.setBanner(`${SIDE_NAME[r.matchWinner]} WIN THE MATCH`, `${r.score.T} – ${r.score.CT} · new match soon`, r.matchWinner.toLowerCase());
+    this.mvp.update(r);
+    if (r.phase === 'matchEnd' && r.matchWinner && r.mvp) this.hud.setBanner(null); // the MVP banner says it all
+    else if (r.phase === 'matchEnd' && r.matchWinner) this.hud.setBanner(`${SIDE_NAME[r.matchWinner]} WIN THE MATCH`, `${r.score.T} – ${r.score.CT} · new match soon`, r.matchWinner.toLowerCase());
     else if (r.phase === 'end' && r.win) this.hud.setBanner(`${SIDE_NAME[r.win.side]} WIN`, r.win.reason, r.win.side.toLowerCase());
     else this.hud.setBanner(null);
 
@@ -212,6 +234,8 @@ export class DefusalClient {
     const canBuy = r.phase !== 'warmup' && buyWindowReason(ctx) === null;
     if (this.buy.open && !canBuy) this.buy.close(false); // time up, left the zone or died
     this.buy.frame(dt, ctx);
+    const holds = (w: string) => (w === 'deagle' ? this.l.secondary === 'deagle' : !!this.l.primary);
+    this.drops.frame(me, now, this.host.alive && !this.buy.open, holds);
     this.hud.setBuyHint(canBuy && !this.buy.open);
     this.hud.tick();
   }
@@ -224,6 +248,9 @@ export class DefusalClient {
     this.c4.dispose();
     g.scene.remove(this.sites);
     this.hud.dispose();
+    this.mvp.hide();
+    this.drops.dispose();
+    this.cues.dispose();
     g.weapons.setLoadout(null);
   }
 

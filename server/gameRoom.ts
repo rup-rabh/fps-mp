@@ -1,27 +1,28 @@
 /**
  * One instance per room code (in memory). Holds authoritative HP, scores,
  * teams and respawns for FFA / TDM, and hosts the Bomb Defusal round loop
- * (defusal.ts) when that mode is selected. Gameplay message handlers live in
- * actions.ts; hit validation in combat.ts; spawn choice in spawns.ts; chat in chat.ts.
- */
+ * (defusal.ts) when that mode is selected. Handlers: actions.ts, combat.ts, spawns.ts, chat.ts, hostPolicy.ts. */
 import type { MapData } from '../src/mapData';
 import { DEFAULT_MAP, getMap, isMapId } from '../src/maps';
-import { WEAPONS } from '../src/weaponDefs';
 import { MAX_SLOTS, SnapshotEncoder, decodeMove } from '../src/binaryProtocol';
-import { BUY_ORDER, DEFUSAL } from '../src/defusalRules';
+import { DEFUSAL } from '../src/defusalRules';
 import {
   MATCH_MODES, MAX_HP, MAX_PLAYERS, RESPAWN_MS, SNAPSHOT_HZ, decode, encode, sanitizeName,
   type ClientMsg, type MatchMode, type RosterEntry, type ServerMsg, type Team,
 } from '../src/protocol';
-import { FlashQueue, type Player, type RoomCtx } from './combat';
+import type { Player, RoomCtx } from './combat';
+import { UtilityQueue, detonate, freeGrenades, onThrow } from './utility';
 import { pickSpawn } from './spawns';
 import { onChat } from './chat';
-import { onMove, onShot, onState, onThrow } from './actions';
+import { onMove, onShot, onState } from './actions';
 import { LagRing } from './lagComp';
 import { anchorAt, newGuardState } from './guards';
 import { buildSnapshot } from './snapshots';
 import { Defusal } from './defusal';
-import { DEFAULT_SETTINGS, sameSettings, sanitizeSettings, type RoomSettings } from '../src/presets';
+import { defusalAction } from './drops';
+import { DEFAULT_SETTINGS, sameSettings, type RoomSettings } from '../src/presets';
+import { hostSettings } from './hostPolicy';
+import { accentFor } from './teamColors';
 
 /** Transport-agnostic socket handle (the Node `ws` server adapts to this). */
 export interface Connection { readonly id: string; send(data: string | ArrayBuffer): void; close(code: number, reason: string): void }
@@ -43,7 +44,7 @@ export class GameRoom implements RoomCtx {
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastRoster = 0;
   private readonly conns = new Set<Connection>();
-  private readonly flashes = new FlashQueue();
+  private readonly flashes = new UtilityQueue(); // grenades in flight (flash / smoke / HE)
   readonly now: () => number;
   readonly epoch: number; // snapshot times are ms since this
   readonly trustMoves: boolean;
@@ -93,11 +94,8 @@ export class GameRoom implements RoomCtx {
         return;
       case 'settings': return this.changeSettings(p, host, m.s);
       case 'chat': return onChat(this, p, m);
-      case 'buy':
-        if (BUY_ORDER.includes(m.item)) this.defusal?.buy(p, m.item);
-        return;
-      case 'use':
-        return this.defusal?.use(p, m.on === true);
+      case 'buy': case 'use': case 'drop': case 'pickup': // Defusal only
+        return this.defusal ? defusalAction(this.defusal, p, m) : undefined;
       case 'team':
         if (this.mode === 'ffa') return;
         if (p.alive) {
@@ -157,7 +155,7 @@ export class GameRoom implements RoomCtx {
     p.alive = true;
     p.hp = MAX_HP;
     p.life++;
-    if (!this.defusal || this.defusal.warmup) p.flashes = WEAPONS.flash.magSize; // Defusal: bought, not free
+    if (!this.defusal || this.defusal.warmup) freeGrenades(p); // Defusal: bought, not free
     this.placeAtSpawn(p, fixed);
     this.snaps.forceKeyframe();
     this.broadcast({ t: 'spawn', id: p.id, spawn: { p: p.p, yaw: p.yaw, life: p.life }, hp: p.hp });
@@ -183,7 +181,7 @@ export class GameRoom implements RoomCtx {
       kills: existing?.kills ?? 0, deaths: existing?.deaths ?? 0, ping: 0,
       p: [0, 0, 0], yaw: 0, pitch: 0, c: false, w: 'rifle', scoped: false, moving: false, respawnAt: 0, lastThrow: 0, lastChat: -Infinity,
       slot: existing?.slot ?? this.freeSlot(), lag: new LagRing(), guard: newGuardState(), interp: 150,
-      flashes: WEAPONS.flash.magSize, money: DEFUSAL.startMoney, primary: null, kit: false, stateAt: 0,
+      flashes: 2, smokes: 1, hes: 1, money: DEFUSAL.startMoney, primary: null, secondary: 'pistol', kit: false, stateAt: 0,
     };
     this.players.set(p.id, p);
     if (!this.hostId || !this.players.has(this.hostId)) this.hostId = p.id;
@@ -218,7 +216,7 @@ export class GameRoom implements RoomCtx {
 
   /** Host only. A rejected or no-op change re-sends the current rules so the sender's menu snaps back. */
   private changeSettings(p: Player, host: boolean, patch: unknown): void {
-    const next = sanitizeSettings(patch, this.settings);
+    const next = hostSettings(patch, this.settings); // admin-locked settings stay as they are
     if (!host || sameSettings(next, this.settings)) return this.send(p, { t: 'room_settings', s: this.settings });
     const restart = this.mode === 'defusal' && next.roundsToWin !== this.settings.roundsToWin;
     this.settings = next;
@@ -273,7 +271,7 @@ export class GameRoom implements RoomCtx {
     for (const p of this.players.values()) if (!p.alive && now >= p.respawnAt) this.respawn(p);
     const frame = buildSnapshot(this.players.values(), now, this.epoch, this.snaps).buf; // binary, deltas only
     for (const p of this.players.values()) p.conn.send(frame);
-    for (const f of this.flashes.due(now)) this.broadcast({ t: 'flash', id: f.id, p: f.p });
+    for (const u of this.flashes.due(now)) detonate(this, u);
     this.defusal?.tick(now);
     if (now - this.lastRoster > 2000) this.broadcastRoster(); // refresh pings
   }
@@ -283,6 +281,7 @@ export class GameRoom implements RoomCtx {
   private roster(): RosterEntry[] {
     return [...this.players.values()].map((p) => ({
       id: p.id, name: p.name, team: p.team, kills: p.kills, deaths: p.deaths, ping: p.ping, slot: p.slot,
+      accent: accentFor(this.players.values(), p, this.mode),
     }));
   }
 

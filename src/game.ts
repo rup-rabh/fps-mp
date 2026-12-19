@@ -7,9 +7,9 @@ import * as THREE from 'three';
 import type { MapData, SpawnPoint, Vec3 } from './mapData';
 import { ARENA } from './maps';
 import { Effects } from './effects';
-import { BlindOverlay, Grenades } from './grenades';
-import { flashBlind, viewForward } from './flashbang';
-import { Impacts, buildWorld, type BuiltWorld } from './world';
+import { UtilityFx } from './utilityVisuals';
+import { FxPool } from './fxPool';
+import { buildWorld, type BuiltWorld } from './world';
 import { NO_INPUT, PlayerController } from './playerController';
 import { WeaponSystem, type ShotFired } from './weapons';
 import { castRay, onClipSide, type HitTarget, type RayHit } from './hitscan';
@@ -18,6 +18,7 @@ import { Hud, type Settings } from './hud';
 import { Input } from './input';
 import { StepTracker } from './footsteps';
 import { DEFAULT_SETTINGS, PRESET_BADGE, moveTuning, type RoomSettings } from './presets';
+import type { GrenadeId } from './weaponDefs';
 
 export const TICK = 1 / 60;
 const MAX_STEPS = 5;
@@ -38,7 +39,9 @@ export interface GameMode {
   readonly autoDetonate: boolean;
   /** Owner id for local grenades ('' offline). */
   readonly localId: string;
-  onThrow(origin: Vec3, dir: Vec3): void;
+  onThrow(origin: Vec3, dir: Vec3, kind: GrenadeId): void;
+  /** Offline: an HE went off (the mode damages bots). */
+  onBlast?(p: Vec3, owner: string): void;
   tick(dt: number): void;
   frame(dt: number, alpha: number): void;
   statusText(): string;
@@ -63,10 +66,9 @@ export class Game {
   readonly input: Input;
   readonly sfx = new Sfx();
   readonly hud: Hud;
-  readonly impacts: Impacts;
+  readonly fx: FxPool; // visual-tier extras: decals, shells, fog, dink
   readonly effects: Effects;
-  readonly grenades: Grenades;
-  readonly blind = new BlindOverlay();
+  readonly util: UtilityFx; // grenades: projectiles, flash blind, smoke clouds, HE
   mode: GameMode | null = null;
   /** Room rules (preset, recoil, sounds, gravity, auto-reload): the server's online, the menu's offline. */
   rules: RoomSettings = { ...DEFAULT_SETTINGS };
@@ -83,16 +85,16 @@ export class Game {
   ) {
     this.camera = new THREE.PerspectiveCamera(BASE_FOV, innerWidth / innerHeight, 0.05, 250);
     this.camera.rotation.order = 'YXZ';
-    this.impacts = new Impacts(scene);
+    this.fx = new FxPool(scene);
     this.effects = new Effects(scene);
-    this.grenades = new Grenades(scene, (p) => this.detonate(p), (p) => this.sfx.bounceAt(p));
+    this.util = new UtilityFx(scene, this);
     this.input = new Input(renderer.domElement);
     this.sfx.setVolume(settings.volume);
     this.hud = new Hud(settings, (s) => this.sfx.setVolume(s.volume));
     this.weapons = new WeaponSystem(
       {
         onFire: (shot) => this.handleShot(shot),
-        onThrow: (o, d) => this.handleThrow(o, d),
+        onThrow: (o, d, k) => this.handleThrow(o, d, k),
         onScope: () => this.sfx.switchWeapon(),
         onReload: (def) => this.sfx.reload(def.reloadTime),
         onDryFire: () => this.sfx.dryFire(),
@@ -101,7 +103,7 @@ export class Game {
       innerWidth / innerHeight,
     );
     this.input.onPress = (code) => {
-      if (!this.mode?.onKey?.(code) && this.mode?.canAct) this.weapons.onKey(code); // 1–5, wheel, Q, R
+      if (!this.mode?.onKey?.(code) && this.mode?.canAct) this.weapons.onKey(code); // 1–5, wheel, Q, R, F
     };
     const fit = () => { // canvas exactly fills the viewport (HUD and crosshair are viewport-anchored)
       if (renderer.domElement.width === innerWidth && renderer.domElement.height === innerHeight) return;
@@ -125,8 +127,8 @@ export class Game {
     this.world = buildWorld(this.scene, map);
     this.player.setBoxes(map.boxes);
     this.sfx.setBoxes(map.boxes); // sound occlusion
-    this.grenades.clear();
-    this.blind.clear();
+    this.util.clear();
+    this.fx.apply(this.weapons.vis, map); // the world sets its own fog: the tier decides
     this.player.spawn(map.playerSpawns[0]);
   }
 
@@ -135,6 +137,7 @@ export class Game {
     this.rules = { ...r };
     this.player.tune = moveTuning(r);
     this.weapons.setRules(this.rules);
+    this.fx.apply(this.weapons.vis, this.map);
     this.hud.badge(PRESET_BADGE[r.preset]);
     this.sfx.world = r.sounds;
   }
@@ -148,8 +151,7 @@ export class Game {
   stop(): void {
     this.mode?.dispose();
     this.mode = null;
-    this.grenades.clear();
-    this.blind.clear();
+    this.util.clear();
     this.sfx.stopRing();
   }
 
@@ -157,20 +159,12 @@ export class Game {
   respawn(s: SpawnPoint): void {
     this.player.spawn(s);
     this.weapons.reset();
-    this.blind.clear();
+    this.util.blind.clear();
     this.sfx.stopRing();
   }
 
-  /** A flashbang went off at `pos`: burst, bang, and blind the local view if it can see it. */
-  detonate(pos: Vec3): void {
-    this.effects.flashBurst(pos);
-    this.sfx.bangAt(pos);
-    const p = this.player;
-    const b = flashBlind(p.eyePosition(1), viewForward(p.yaw, p.pitch), pos, this.map.boxes);
-    if (!b) return;
-    this.blind.start(b);
-    if (b.hold > 0) this.sfx.ring(b.hold + b.fade, b.hold / 1.8);
-  }
+  /** Offline HE (UtilityFx → the mode damages bots). */
+  blast(p: Vec3, owner: string): void { this.mode?.onBlast?.(p, owner); }
 
   /** Tracer for someone else's shot, from their gun to where it landed. */
   remoteTracer(from: Vec3, to: Vec3): void {
@@ -192,7 +186,8 @@ export class Game {
       if (hit?.target) this.sfx.knifeHit();
     } else {
       this.sfx.gunshot(def.id);
-      if (hit && !hit.target && !onClipSide(hit, this.map.boxes)) this.impacts.add(hit.point, hit.normal);
+      if (hit && !hit.target && !onClipSide(hit, this.map.boxes)) this.fx.impact(hit.point, hit.normal);
+      this.fx.shell(def, this.camera, this.player.pos[1]);
       const o = shot.origin, d = shot.dir, t = hit ? hit.t : def.range;
       const m = MUZZLE_OFFSET.clone().applyMatrix4(this.camera.matrixWorld);
       this.effects.tracer([m.x, m.y, m.z], [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t]);
@@ -200,11 +195,11 @@ export class Game {
     this.mode.onShot(shot, hit);
   }
 
-  private handleThrow(origin: Vec3, dir: Vec3): void {
+  private handleThrow(origin: Vec3, dir: Vec3, kind: GrenadeId): void {
     if (!this.mode) return;
     this.sfx.throwGrenade();
-    this.grenades.spawn(this.mode.localId, origin, dir, this.mode.autoDetonate);
-    this.mode.onThrow(origin, dir);
+    this.util.spawn(this.mode.localId, origin, dir, kind, this.mode.autoDetonate);
+    this.mode.onThrow(origin, dir, kind);
   }
 
   private fixedTick(mode: GameMode): void {
@@ -225,7 +220,7 @@ export class Game {
       onGround: p.onGround,
       crouched: p.crouched,
     });
-    this.grenades.tick(this.map);
+    this.util.tick(this.map);
     mode.tick(TICK);
   }
 
@@ -267,8 +262,9 @@ export class Game {
     const eye = spec ? spec.pos : p.eyePosition(alpha);
     this.camera.position.set(eye[0], eye[1], eye[2]);
     this.sfx.listen(eye, spec ? spec.yaw : p.yaw); // spatial sounds are heard from the camera
-    if (spec) this.camera.rotation.set(spec.pitch, spec.yaw, 0);
-    else this.camera.rotation.set(p.pitch + this.weapons.punchPitch, p.yaw + this.weapons.punchYaw, 0);
+    const [sx, sy] = this.util.frame(dt, eye); // smoke veil, HE ring + shake
+    if (spec) this.camera.rotation.set(spec.pitch + sx, spec.yaw + sy, 0);
+    else this.camera.rotation.set(p.pitch + this.weapons.punchPitch + sx, p.yaw + this.weapons.punchYaw + sy, 0);
     const scoped = !!mode?.canAct && this.weapons.zoom > 0;
     this.hud.scope(scoped);
     this.hud.ads(!!mode?.canAct && this.weapons.ads);
@@ -282,10 +278,10 @@ export class Game {
     mode?.frame(dt, alpha);
     this.weapons.animate(dt, p.horizontalSpeed, p.onGround);
     this.effects.update(dt);
-    this.blind.frame(dt);
+    this.fx.update(dt);
     const w = this.weapons;
     this.hud.weapon(w.def.name, w.ammoLabel, w.reloadProgress);
-    this.hud.slots(w.current, w.flashbangs, (id) => w.owns(id));
+    this.hud.slots(w.current, w.inv);
     this.hud.frame(dt, p.horizontalSpeed, mode?.statusText() ?? '');
 
     const r = this.renderer;

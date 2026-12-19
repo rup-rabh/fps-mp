@@ -14,7 +14,7 @@ export type Marker = 'T' | 'CT' | 'A' | 'B';
 
 export interface TileDef {
   solid?: { h: number; mat: MatId }; // block from the tile's floor up to h (absolute)
-  floor?: number; // raised walkable floor height (stairs, platforms); 0 = ground
+  floor?: number; // walkable floor height (stairs, platforms; negative = sunken trench / underpass); 0 = ground
   floorMat?: MatId;
   roof?: { y: number; mat: MatId }; // slab over the tile (tunnels)
   marker?: Marker;
@@ -71,10 +71,12 @@ export class Grid {
     return [x + this.spec.tile / 2, this.floorAt(c, r), z + this.spec.tile / 2];
   }
 
-  /** Solid geometry: ground slab + merged raised floors, blocks and roofs. */
+  /** Solid geometry: ground slab (stepped down under sunken tiles) + merged raised floors, blocks and roofs. */
   boxes(): MapBox[] {
-    const out: MapBox[] = [{ min: [-this.hx, -1, -this.hz], max: [this.hx, 0, this.hz], mat: this.spec.groundMat }];
-    out.push(...this.merge((d) => (d.floor ? { y0: 0, y1: d.floor, mat: d.floorMat ?? 'floor' } : null)));
+    const sunken = Object.values(this.spec.legend).some((d) => (d.floor ?? 0) < 0);
+    const out: MapBox[] = sunken ? this.merge((d) => ({ y0: -4, y1: Math.min(d.floor ?? 0, 0), mat: this.spec.groundMat }))
+      : [{ min: [-this.hx, -1, -this.hz], max: [this.hx, 0, this.hz], mat: this.spec.groundMat }];
+    out.push(...this.merge((d) => (d.floor && d.floor > 0 ? { y0: 0, y1: d.floor, mat: d.floorMat ?? 'floor' } : null)));
     out.push(...this.merge((d) => (d.solid ? { y0: d.floor ?? 0, y1: d.solid.h, mat: d.solid.mat } : null)));
     out.push(...this.merge((d) => (d.roof ? { y0: d.roof.y, y1: d.roof.y + 0.4, mat: d.roof.mat } : null)));
     return out;

@@ -27,8 +27,15 @@ export function hash01(a: number, b: number): number {
 /** Kick (pitch up, yaw) added by bullet `i` (0-based) of a spray. Deterministic for a given seed. */
 export function sprayKick(def: WeaponDef, s: RoomSettings, i: number, seed: number): [number, number] {
   if (!s.recoil) return [0, 0];
+  const [p, y] = baseKick(def, s, i, seed);
+  const r = s.recoilRandom ?? 0; // seeded jitter on top of the pattern: same on every replay of this spray
+  if (r <= 0) return [p, y];
+  return [p * (1 + r * 0.6 * (hash01(seed * 31 + 7, i) * 2 - 1)), y + def.recoilPitch * r * 0.9 * (hash01(seed * 17 + 3, i) * 2 - 1)];
+}
+
+function baseKick(def: WeaponDef, s: RoomSettings, i: number, seed: number): [number, number] {
   const base = def.recoilPitch;
-  if (def.zoomFov.length) return [base, def.recoilYaw * (hash01(seed, i) * 2 - 1)]; // bolt-action: one big kick
+  if (def.oneKick || def.zoomFov.length) return [base, def.recoilYaw * (hash01(seed, i) * 2 - 1)]; // bolt action / Deagle: one big kick
   const g = GUN[s.preset];
   if (i < g.climbShots) return [base * g.climb[i], 0];
   const k = i - g.climbShots;
@@ -47,8 +54,9 @@ export function spreadFor(def: WeaponDef, s: RoomSettings, st: AimState, shotInd
     // Still (< 1.2 m/s) is accurate; snipers are punished by any real movement, the rest ramp to full by ~5 m/s.
     const span = def.zoomFov.length ? 1 : 4;
     const moving = Math.min(Math.max((st.speed - 1.2) / span, 0), 1);
-    spread += def.moveSpread * moving + (st.onGround ? 0 : def.airSpread);
+    spread += (def.moveSpread * moving + (st.onGround ? 0 : def.airSpread)) * (s.moveSpread ?? 1);
     spread += g.bloom * Math.max(0, shotIndex - g.climbShots);
+    spread += (def.spamSpread ?? 0) * Math.min(shotIndex, 4); // Deagle: spamming throws shots wide
   }
   if (st.crouched) spread *= g.crouch;
   if (st.ads) spread *= ADS.recoilMult;
@@ -72,13 +80,13 @@ export class Recoil {
   tick(dt: number, def: WeaponDef, s: RoomSettings): void {
     this.since += dt;
     const g = GUN[s.preset];
-    const firing = !def.zoomFov.length && this.since <= def.fireInterval / ADS.fireRate + 0.03;
+    const firing = !def.oneKick && !def.zoomFov.length && this.since <= def.fireInterval / ADS.fireRate + 0.03;
     if (!firing) {
       const k = Math.exp(-def.recoilRecovery * g.recovery * dt);
       this.pitch *= k;
       this.yaw *= k;
     }
-    if (this.since >= g.resetAfter) this.shots = 0;
+    if (this.since >= (def.resetAfter ?? g.resetAfter)) this.shots = 0;
   }
 
   /** A bullet left the barrel: add its kick. */

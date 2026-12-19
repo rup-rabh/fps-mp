@@ -14,6 +14,7 @@ import type { MapData, Vec3 } from './mapData';
 import type { Team } from './protocol';
 import { castRay } from './hitscan';
 import { calloutAt } from './maps/callouts';
+import { smokeBlocks, type SmokeCloud } from './utilityRules';
 
 export const RADAR_PX = 168;
 export const SHOT_REVEAL_MS = 1200;
@@ -43,6 +44,11 @@ export function bombVisible(info: RadarInfo, los: (id: string, p: Vec3) => boole
 }
 
 /** Clear line of sight between two eye-level points (one AABB ray). */
+/** Radar line of sight: no wall and no live smoke in the way. */
+export function radarLos(from: Vec3, to: Vec3, boxes: MapData['boxes'], smokes: readonly SmokeCloud[], now: number): boolean {
+  return !smokeBlocks(from, to, smokes, now) && clearLine(from, to, boxes);
+}
+
 export function clearLine(from: Vec3, to: Vec3, boxes: MapData['boxes']): boolean {
   const d: Vec3 = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
   const len = Math.hypot(d[0], d[1], d[2]);
@@ -81,7 +87,7 @@ export class Radar {
     this.wrap.style.display = on ? '' : 'none';
   }
 
-  frame(now: number, me: Vec3, yaw: number, map: MapData, info: RadarInfo | null): void {
+  frame(now: number, me: Vec3, yaw: number, map: MapData, info: RadarInfo | null, smokes: readonly SmokeCloud[] = []): void {
     if (!this.shown) return;
     if (map !== this.bakedMap) this.bake(map);
     const name = calloutAt(map.id, me);
@@ -114,7 +120,7 @@ export class Radar {
       const los = (id: string, p: Vec3) => {
         const c = this.losCache.get(id);
         if (c && now - c.at < LOS_EVERY_MS) return c.ok;
-        const ok = clearLine(eye, [p[0], p[1] + (id === 'c4' ? 0.2 : 1.2), p[2]], map.boxes);
+        const ok = radarLos(eye, [p[0], p[1] + (id === 'c4' ? 0.2 : 1.2), p[2]], map.boxes, smokes, now);
         this.losCache.set(id, { at: now, ok });
         return ok;
       };
@@ -146,43 +152,48 @@ export class Radar {
   private bake(map: MapData): void {
     this.bakedMap = map;
     this.losCache.clear();
-    const { x: hx, z: hz } = map.halfExtents;
-    const c = this.baked ?? document.createElement('canvas');
-    c.width = Math.ceil(hx * 2 * BAKE_PPM);
-    c.height = Math.ceil(hz * 2 * BAKE_PPM);
-    const g = c.getContext('2d')!;
-    const rect = (min: Vec3, max: Vec3) =>
-      [(min[0] + hx) * BAKE_PPM, (min[2] + hz) * BAKE_PPM, (max[0] - min[0]) * BAKE_PPM, (max[2] - min[2]) * BAKE_PPM] as const;
-    g.clearRect(0, 0, c.width, c.height);
-    g.fillStyle = 'rgba(150,165,185,0.16)'; // walkable floor
-    g.fillRect(0, 0, c.width, c.height);
-    for (const z of [map.bombSites.A, map.bombSites.B]) {
-      g.fillStyle = 'rgba(255,80,60,0.18)';
-      g.fillRect(...rect(z.min, z.max));
-    }
-    for (const b of map.boxes) {
-      const top = b.max[1];
-      if (top <= 0.05 || b.min[1] >= 2.4) continue; // floor slab, ceilings and roofs
-      g.fillStyle = b.mat === 'glass' ? 'rgba(150,215,255,0.55)'
-        : top <= 0.95 ? 'rgba(170,180,195,0.22)' // raised floor / steps
-          : top < 1.9 ? 'rgba(120,135,155,0.75)' // low cover (crouch peeks)
-            : 'rgba(205,214,226,0.9)'; // walls
-      g.fillRect(...rect(b.min, b.max));
-    }
-    g.font = `bold ${6 * BAKE_PPM / 2}px system-ui, sans-serif`;
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    for (const [name, z] of [['A', map.bombSites.A], ['B', map.bombSites.B]] as const) {
-      const [x, y, w, h] = rect(z.min, z.max);
-      g.setLineDash([BAKE_PPM, BAKE_PPM * 0.7]);
-      g.lineWidth = 2;
-      g.strokeStyle = 'rgba(255,95,75,0.95)';
-      g.strokeRect(x, y, w, h);
-      g.fillStyle = 'rgba(255,120,100,0.95)';
-      g.fillText(name, x + w / 2, y + h / 2);
-    }
-    this.baked = c;
+    this.baked = drawMapLayer(this.baked ?? document.createElement('canvas'), map, BAKE_PPM, true);
   }
+}
+
+/** Top-down map layer (+Z down): floor, sites, walls / cover / steps. Shared with the Guide blueprints. */
+export function drawMapLayer(c: HTMLCanvasElement, map: MapData, ppm: number, siteLetters: boolean): HTMLCanvasElement {
+  const { x: hx, z: hz } = map.halfExtents;
+  c.width = Math.ceil(hx * 2 * ppm);
+  c.height = Math.ceil(hz * 2 * ppm);
+  const g = c.getContext('2d')!;
+  const rect = (min: Vec3, max: Vec3) =>
+    [(min[0] + hx) * ppm, (min[2] + hz) * ppm, (max[0] - min[0]) * ppm, (max[2] - min[2]) * ppm] as const;
+  g.clearRect(0, 0, c.width, c.height);
+  g.fillStyle = 'rgba(150,165,185,0.16)'; // walkable floor
+  g.fillRect(0, 0, c.width, c.height);
+  for (const z of [map.bombSites.A, map.bombSites.B]) {
+    g.fillStyle = 'rgba(255,80,60,0.18)';
+    g.fillRect(...rect(z.min, z.max));
+  }
+  for (const b of map.boxes) {
+    const top = b.max[1];
+    if (top <= 0.05 || b.min[1] >= 2.4) continue; // floor slab, ceilings and roofs
+    g.fillStyle = b.mat === 'glass' ? 'rgba(150,215,255,0.55)'
+      : top <= 0.95 ? 'rgba(170,180,195,0.22)' // raised floor / steps
+        : top < 1.9 ? 'rgba(120,135,155,0.75)' // low cover (crouch peeks)
+          : 'rgba(205,214,226,0.9)'; // walls
+    g.fillRect(...rect(b.min, b.max));
+  }
+  g.font = `bold ${3 * ppm}px system-ui, sans-serif`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  for (const [name, z] of [['A', map.bombSites.A], ['B', map.bombSites.B]] as const) {
+    const [x, y, w, h] = rect(z.min, z.max);
+    g.setLineDash([ppm, ppm * 0.7]);
+    g.lineWidth = 2;
+    g.strokeStyle = 'rgba(255,95,75,0.95)';
+    g.strokeRect(x, y, w, h);
+    g.fillStyle = 'rgba(255,120,100,0.95)';
+    if (siteLetters) g.fillText(name, x + w / 2, y + h / 2);
+  }
+  g.setLineDash([]);
+  return c;
 }
 
 const inside = ([x, y]: [number, number]) => x >= 0 && y >= 0 && x <= RADAR_PX && y <= RADAR_PX;

@@ -88,9 +88,12 @@ export class OfflineNetwork extends NetworkBase {
 }
 
 /** URL of a room socket on the same origin as the page (Vite proxies /ws in dev). */
+/** Set by the lobby before joining: only used by the server when this join creates the room. */
+export const joinPrefs = { public: false };
+
 export function roomSocketUrl(room: string, clientId: string): string {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  return `${proto}://${location.host}/ws/${encodeURIComponent(room)}?id=${encodeURIComponent(clientId)}`;
+  return `${proto}://${location.host}/ws/${encodeURIComponent(room)}?id=${encodeURIComponent(clientId)}&pub=${joinPrefs.public ? 1 : 0}`;
 }
 
 /** Native WebSocket to /ws/<ROOM> with automatic reconnect (capped exponential backoff). */

@@ -12,20 +12,23 @@ import { HITBOX, hitboxesFor } from './hitboxes';
 import type { MatchMode, RosterEntry, RoundState, SnapPlayer, Team } from './protocol';
 import type { RadarInfo } from './radar';
 import type { WeaponId } from './weaponDefs';
+import { TEAM_PRIMARY, accentHex } from './teamColors';
 
-const COLORS = { red: 0xc0392b, blue: 0x2f6fd6, ffa: 0xd08a2a } as const;
 const TELEPORT_DIST = 4; // larger jumps between snapshots are snapped, not lerped
 const EXTRAP_MS = 50; // max coasting past the newest sample when a packet is late
 
 const bodyGeo = new THREE.BoxGeometry(HITBOX.half * 2, 1, HITBOX.half * 2).translate(0, 0.5, 0);
 const headGeo = new THREE.BoxGeometry(HITBOX.head, HITBOX.head, HITBOX.head).translate(0, HITBOX.head / 2, 0);
+// Secondary colour: a band round the shoulders + a stripe over the helmet (children: they crouch-scale with them).
+const bandGeo = new THREE.BoxGeometry(HITBOX.half * 2 + 0.03, 0.14, HITBOX.half * 2 + 0.03).translate(0, 0.8, 0);
+const stripeGeo = new THREE.BoxGeometry(0.1, 0.04, HITBOX.head + 0.02).translate(0, HITBOX.head + 0.01, 0);
 const visorGeo = new THREE.BoxGeometry(0.28, 0.08, 0.02).translate(0, 0.22, -HITBOX.head / 2 - 0.005);
 const gunGeo = new THREE.BoxGeometry(0.07, 0.09, 0.55).translate(0, 0, -0.2);
 const darkMat = new THREE.MeshLambertMaterial({ color: 0x1d1d1f });
 const headMat = new THREE.MeshLambertMaterial({ color: 0xe0b080 });
 const flashGeo = new THREE.BoxGeometry(0.14, 0.14, 0.08);
 const flashMat = new THREE.MeshBasicMaterial({ color: 0xffd27a }); // unlit, no PointLight
-const GUN_LEN: Record<WeaponId, number> = { rifle: 1, pistol: 0.45, knife: 0.35, flash: 0.2, awp: 1.45 };
+const GUN_LEN: Record<WeaponId, number> = { rifle: 1, pistol: 0.45, knife: 0.35, flash: 0.2, awp: 1.45, deagle: 0.55, smoke: 0.2, he: 0.2 };
 const MUZZLE_FLASH_S = 0.04;
 
 interface Sample { t: number; p: Vec3; y: number; x: number; c: number; a: number }
@@ -36,6 +39,7 @@ class Remote {
   readonly head = new THREE.Group();
   readonly gun: THREE.Mesh;
   readonly bodyMat = new THREE.MeshLambertMaterial();
+  readonly accentMat = new THREE.MeshLambertMaterial();
   readonly tag: THREE.Sprite;
   buffer: Sample[] = [];
   prev: Sample | null = null; // newest sample already consumed (for extrapolation velocity)
@@ -54,7 +58,8 @@ class Remote {
 
   constructor(readonly id: string) {
     this.body = new THREE.Mesh(bodyGeo, this.bodyMat);
-    this.head.add(new THREE.Mesh(headGeo, headMat), new THREE.Mesh(visorGeo, darkMat));
+    this.body.add(new THREE.Mesh(bandGeo, this.accentMat));
+    this.head.add(new THREE.Mesh(headGeo, headMat), new THREE.Mesh(visorGeo, darkMat), new THREE.Mesh(stripeGeo, this.accentMat));
     this.gun = new THREE.Mesh(gunGeo, darkMat);
     this.gun.position.set(0.22, 1.15, -0.1);
     this.flash = new THREE.Mesh(flashGeo, flashMat);
@@ -67,9 +72,10 @@ class Remote {
     this.group.visible = false;
   }
 
-  setLook(name: string, color: number): void {
+  setLook(name: string, color: number, accent: number): void {
     this.bodyMat.color.setHex(color);
-    const key = name + color;
+    this.accentMat.color.setHex(accent);
+    const key = `${name}${color}/${accent}`;
     if (key === this.tagKey) return;
     this.tagKey = key;
     const c = document.createElement('canvas');
@@ -82,8 +88,10 @@ class Remote {
     g.lineWidth = 6;
     g.strokeStyle = 'rgba(0,0,0,0.85)';
     g.strokeText(name, 128, 32);
-    g.fillStyle = '#' + new THREE.Color(color).lerp(new THREE.Color(0xffffff), 0.45).getHexString();
+    g.fillStyle = '#' + new THREE.Color(accent).lerp(new THREE.Color(0xffffff), 0.2).getHexString(); // name in their accent
     g.fillText(name, 128, 32);
+    g.fillStyle = '#' + new THREE.Color(color).getHexString(); // team colour underline
+    g.fillRect(64, 54, 128, 6);
     const mat = this.tag.material;
     mat.map?.dispose();
     mat.map = new THREE.CanvasTexture(c);
@@ -93,6 +101,7 @@ class Remote {
 
   dispose(): void {
     this.bodyMat.dispose();
+    this.accentMat.dispose();
     this.tag.material.map?.dispose();
     this.tag.material.dispose();
   }
@@ -125,7 +134,7 @@ export class RemotePlayers {
         this.scene.add(r.group);
       }
       r.team = e.team;
-      r.setLook(e.name, mode !== 'ffa' ? COLORS[e.team] : COLORS.ffa);
+      r.setLook(e.name, mode !== 'ffa' ? TEAM_PRIMARY[e.team] : TEAM_PRIMARY.ffa, accentHex(e.accent));
     }
   }
 

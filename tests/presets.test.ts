@@ -15,8 +15,9 @@ import type { ServerMsg } from '../src/protocol';
 const results: Record<string, unknown> = {};
 let failed = 0;
 const check = (name: string, ok: boolean, detail?: unknown) => { results[name] = ok ? 'PASS' : { FAIL: detail }; if (!ok) failed++; };
-const CSGO: RoomSettings = { ...DEFAULT_SETTINGS };
-const VALO: RoomSettings = { ...DEFAULT_SETTINGS, preset: 'valorant' };
+// Base patterns: recoil randomness off here (tests/tuning.test.ts covers the random jitter on top).
+const CSGO: RoomSettings = { ...DEFAULT_SETTINGS, recoilRandom: 0 };
+const VALO: RoomSettings = { ...DEFAULT_SETTINGS, preset: 'valorant', recoilRandom: 0 };
 const ARCADE: RoomSettings = { ...DEFAULT_SETTINGS, recoil: false };
 const DT = 1 / 60;
 

@@ -6,13 +6,16 @@
  */
 import { RESPAWN_MS, type RoundState, type ServerMsg } from '../src/protocol';
 import {
-  DEFUSAL, PRICES, buyReason, inBuyZone, lossReward, other, sideOf, type BuyItem, type Side,
+  DEFUSAL, PRICES, buyReason, inBuyZone, lossReward, other, sideOf, stripGear, type BuyItem, type Side,
 } from '../src/defusalRules';
 import type { WeaponDef, WeaponId } from '../src/weaponDefs';
 import { Bomb, type BombEvent } from './bomb';
+import { MatchStats } from './matchStats';
+import { Drops } from './drops';
 import type { Player, RoomCtx } from './combat';
 
 const BROADCAST_EVERY_MS = 1000;
+const gearOf = (p: Player) => ({ primary: p.primary, secondary: p.secondary, flashes: p.flashes, smokes: p.smokes, hes: p.hes, kit: p.kit });
 
 export class Defusal {
   phase: RoundState['phase'] = 'warmup';
@@ -26,12 +29,15 @@ export class Defusal {
   private win: RoundState['win'] = null;
   private matchWinner: Side | null = null;
   private toWin = 7; // locked per match from the room's roundsToWin (a change restarts it)
+  private readonly stats = new MatchStats(); // MVP banner
+  readonly drops: Drops; // guns on the floor (G / death / E)
   private had: Record<Side, boolean> = { T: false, CT: false };
   private dirty = true;
   private lastSent = 0;
 
   constructor(private readonly room: RoomCtx) {
     this.toWin = room.settings.roundsToWin;
+    this.drops = new Drops(room, (p) => this.sendLoadout(p), () => { this.dirty = true; });
     for (const p of room.players.values()) this.resetEconomy(p);
   }
 
@@ -42,8 +48,8 @@ export class Defusal {
   get frozen(): boolean { return this.phase === 'freeze'; }
 
   owns(p: Player, w: WeaponId): boolean {
-    if (this.warmup || w === 'knife' || w === 'pistol' || w === 'flash') return true;
-    return p.primary === w;
+    if (this.warmup || w === 'knife' || w === 'pistol') return true; // grenades are counted in utility.ts
+    return w === 'deagle' ? p.secondary === 'deagle' : p.primary === w;
   }
 
   /** A player who joins mid-match sits out (spectates) until the next round. */
@@ -59,12 +65,13 @@ export class Defusal {
   onDeath(p: Player): void {
     const ev = this.bomb.drop(p);
     if (ev) this.c4(ev);
-    if (!this.warmup) { p.primary = null; p.kit = false; p.flashes = 0; }
+    if (!this.warmup) { this.drops.onDeath(p); stripGear(p); }
     this.dirty = true;
   }
 
   onKill(killer: Player, victim: Player, def: WeaponDef): void {
     if (this.phase !== 'live' || killer === victim || sideOf(killer.team) === sideOf(victim.team)) return;
+    this.stats.kill(killer.id, victim.id);
     this.addMoney(killer, def.kind === 'melee' ? DEFUSAL.knifeKillReward : DEFUSAL.killReward);
     this.sendLoadout(killer);
   }
@@ -85,13 +92,14 @@ export class Defusal {
     const side = sideOf(p.team);
     const reason = buyReason(item, {
       side, phase: this.phase, now: this.room.now(), liveAt: this.liveAt, alive: p.alive,
-      inZone: inBuyZone(this.room.map, p.p, side), money: p.money, primary: p.primary, flashes: p.flashes, kit: p.kit,
+      inZone: inBuyZone(this.room.map, p.p, side), ...gearOf(p), money: p.money,
     });
     if (reason) return this.room.send(p, { t: 'buyres', item, ok: false, reason });
     p.money -= PRICES[item];
     if (item === 'rifle' || item === 'awp') p.primary = item;
-    else if (item === 'flash') p.flashes++;
-    else p.kit = true;
+    else if (item === 'deagle') p.secondary = 'deagle'; // replaces the P-12
+    else if (item === 'kit') p.kit = true;
+    else p[item === 'flash' ? 'flashes' : item === 'smoke' ? 'smokes' : 'hes']++;
     this.room.send(p, { t: 'buyres', item, ok: true });
     this.sendLoadout(p);
   }
@@ -120,6 +128,7 @@ export class Defusal {
     } else if (now >= this.endsAt) {
       this.startMatch(now); // match-end board shown → fresh match
     }
+    if (!this.warmup) this.drops.tick(); // walk-over pickups
     if (this.dirty || now - this.lastSent >= BROADCAST_EVERY_MS) {
       this.dirty = false;
       this.lastSent = now;
@@ -138,7 +147,8 @@ export class Defusal {
     return {
       phase: this.phase, endsAt: this.endsAt, liveAt: this.liveAt, round: this.round, score: { ...this.score },
       alive: n.alive, players: n.players, bomb: this.bomb.state(), act: this.bomb.actState(), win: this.win,
-      matchWinner: this.matchWinner, solo: this.solo, toWin: this.toWin,
+      matchWinner: this.matchWinner, solo: this.solo, toWin: this.toWin, drops: this.drops.list,
+      mvp: this.matchWinner ? this.stats.summary(new Map([...this.room.players.values()].map((p) => [p.id, p.name]))) ?? undefined : undefined,
     };
   }
 
@@ -146,7 +156,7 @@ export class Defusal {
     this.room.send(p, {
       t: 'loadout',
       l: {
-        money: p.money, primary: p.primary, flashes: p.flashes, kit: p.kit, free: this.warmup,
+        money: p.money, ...gearOf(p), free: this.warmup,
         bomb: this.bomb.s === 'carried' && this.bomb.carrier === p.id,
       },
     });
@@ -160,7 +170,7 @@ export class Defusal {
       this.dirty = true;
       if (e.ev === 'planted') {
         const planter = this.room.players.get(e.id);
-        if (planter) { this.addMoney(planter, DEFUSAL.plantReward); this.sendLoadout(planter); }
+        if (planter) { this.addMoney(planter, DEFUSAL.plantReward); this.sendLoadout(planter); this.stats.plant(planter.id); }
         this.endsAt = this.bomb.explodeAt; // the round clock becomes the C4 countdown
       } else if (e.ev === 'picked') {
         const p = this.room.players.get(e.id);
@@ -178,6 +188,7 @@ export class Defusal {
     this.score = { T: 0, CT: 0 };
     this.streak = { T: 0, CT: 0 };
     this.round = 0;
+    this.stats.reset();
     this.matchWinner = null;
     this.toWin = this.room.settings.roundsToWin;
     for (const p of this.room.players.values()) this.resetEconomy(p);
@@ -189,10 +200,11 @@ export class Defusal {
     if (this.round === this.toWin) this.halftime(); // after toWin − 1 rounds played
     this.setPhase('freeze', now + DEFUSAL.freezeMs, 0); // before respawns: they read the phase
     this.bomb.reset();
+    this.drops.clear(); // a new round starts with a clean floor
     this.win = null;
     const players = [...this.room.players.values()];
     for (const p of players) {
-      if (!p.alive) { p.primary = null; p.kit = false; p.flashes = 0; } // dead last round: pistol + knife
+      if (!p.alive) stripGear(p); // dead last round: P-12 + knife
       this.sendLoadout(p); // before the spawn message, so the client equips the right weapon
     }
     for (const p of players) this.room.respawn(p, true); // strict team spawns
@@ -254,9 +266,7 @@ export class Defusal {
 
   private resetEconomy(p: Player): void {
     p.money = DEFUSAL.startMoney;
-    p.primary = null;
-    p.kit = false;
-    p.flashes = 0;
+    stripGear(p);
   }
 
   private addMoney(p: Player, amount: number): void {

@@ -9,6 +9,7 @@ import { loadSettings } from './hud';
 import { OfflineMode } from './offlineMode';
 import { OnlineMode } from './onlineMode';
 import { Lobby, copyInvite, setRoomUrl } from './lobby';
+import { LobbyDocs } from './lobbyDocs';
 import { MAP_IDS, getMap, isMapId } from './maps';
 import { DEFAULT_SETTINGS, sanitizeSettings, type RoomSettings } from './presets';
 import { MatchSettingsPanel } from './matchSettingsUi';
@@ -34,6 +35,7 @@ let offlineRules: RoomSettings = { ...DEFAULT_SETTINGS }; // Offline Practice ke
 const matchPanel = new MatchSettingsPanel({
   rules: () => game.rules,
   editable: () => !online || online.isHost,
+  locked: () => (online ? game.rules.locked : []), // offline: everything is yours
   hint: () => (!online ? '' : online.isHost ? '(you are the host)' : '(set by the host)'),
   change(patch) {
     if (online) return online.setSettings(patch);
@@ -56,7 +58,7 @@ const radar = new Radar($('hud'));
 const radarLoop = (t: number) => {
   const mode = game.mode as (typeof game.mode & { radar?(): RadarInfo }) | null;
   radar.setVisible(!!mode && game.input.locked);
-  if (mode) radar.frame(t, game.player.pos, game.player.yaw, game.map, mode.radar?.() ?? null);
+  if (mode) radar.frame(t, game.player.pos, game.player.yaw, game.map, mode.radar?.() ?? null, game.util.smokes);
   requestAnimationFrame(radarLoop);
 };
 requestAnimationFrame(radarLoop);
@@ -116,6 +118,8 @@ renderer.domElement.addEventListener('click', () => {
   if (game.mode && !game.input.locked) game.lockPointer();
 });
 $('leave').addEventListener('click', () => leaveToLobby());
+const guide = new LobbyDocs(); // Armory · How to Play · Callout maps · Crosshair (also applies the saved crosshair)
+for (const id of ['guideBtn', 'guideBtnMenu']) $(id).addEventListener('click', () => guide.open());
 $('roomCopy').addEventListener('click', (e) => {
   if (online) void copyInvite(online.room, e.currentTarget as HTMLElement);
 });

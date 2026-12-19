@@ -1,5 +1,6 @@
 /** DOM HUD + ESC pause menu + persisted settings. DOM writes are change-gated. */
-import type { WeaponId } from './weaponDefs';
+import { GRENADES, SLOT_KEYS, isGrenade, type WeaponId } from './weaponDefs';
+import type { Inventory } from './inventory';
 
 export interface Settings {
   sensitivity: number; // CS-style: degrees per count = sensitivity * 0.022
@@ -8,7 +9,8 @@ export interface Settings {
 }
 
 export type HitKind = 'predict' | 'hit' | 'head' | 'kill';
-const SLOT_NAMES = [['rifle', 'RIFLE'], ['pistol', 'PISTOL'], ['knife', 'KNIFE'], ['flash', 'FLASH'], ['awp', 'AWP']] as const;
+const LABEL: Partial<Record<WeaponId, string>> = { rifle: 'RIFLE', pistol: 'PISTOL', deagle: 'DEAGLE', knife: 'KNIFE', awp: 'AWP' };
+const NADE_TAG = { flash: 'F', smoke: 'S', he: 'H' } as const;
 
 const KEY = 'greybox-fps-settings';
 const DEFAULTS: Settings = { sensitivity: 2, volume: 0.5, fpsCap: true };
@@ -104,11 +106,19 @@ export class Hud {
     this.set($('presetBadge'), text);
   }
 
-  /** Slot strip: 1 RIFLE · 2 PISTOL · 3 KNIFE · 4 FLASH ×n · 5 AWP. */
-  slots(current: string, flashes: number, owns: (id: WeaponId) => boolean = () => true): void {
-    const html = SLOT_NAMES.map(([id, label], i) => {
-      const txt = id === 'flash' ? `${label} ×${flashes}` : label;
-      const cls = (id === current ? 'on' : '') + (!owns(id) ? ' empty' : '');
+  /** Slot strip: 1 RIFLE · 2 DEAGLE / PISTOL · 3 KNIFE · 4 F×2 S×1 H×1 (held one lit) · 5 AWP. */
+  slots(current: WeaponId, inv: Inventory): void {
+    const html = SLOT_KEYS.map((group, i) => {
+      let txt: string, owned: boolean;
+      if (isGrenade(group[0])) {
+        txt = GRENADES.map((g) => `<i class="${g === current ? 'on' : inv.count(g) ? '' : 'out'}">${NADE_TAG[g]}×${inv.count(g)}</i>`).join(' ');
+        owned = GRENADES.some((g) => inv.count(g) > 0);
+      } else {
+        const id = group.find((w) => w === current) ?? group.find((w) => inv.owns(w)) ?? group[group.length - 1];
+        txt = LABEL[id] ?? id;
+        owned = inv.owns(id);
+      }
+      const cls = (group.includes(current) ? 'on' : '') + (!owned ? ' empty' : '');
       return `<span class="${cls}"><b>${i + 1}</b>${txt}</span>`;
     }).join('');
     this.set(this.slotsEl, html);

@@ -8,7 +8,7 @@ import type { Game, GameMode } from './game';
 import type { HitTarget, RayHit } from './hitscan';
 import type { MapId, Vec3 } from './mapData';
 import type { ShotFired } from './weapons';
-import { SLOTS, WEAPONS } from './weaponDefs';
+import { SLOTS, WEAPONS, type GrenadeId } from './weaponDefs';
 import { encodeMove } from './binaryProtocol';
 import { SnapFeed } from './netClock';
 import { RoomNetwork, type NetworkInterface } from './networkInterface';
@@ -118,8 +118,8 @@ export class OnlineMode implements GameMode {
     }
   }
 
-  onThrow(origin: Vec3, dir: Vec3): void {
-    this.net.send({ t: 'throw', o: origin, d: dir });
+  onThrow(origin: Vec3, dir: Vec3, kind: GrenadeId): void {
+    this.net.send({ t: 'throw', o: origin, d: dir, g: kind === 'flash' ? undefined : kind });
   }
 
   tick(_dt: number): void {
@@ -165,7 +165,7 @@ export class OnlineMode implements GameMode {
   // ---------- server messages ----------
 
   private handle(m: ServerMsg): void {
-    if (this.dz?.handle(m)) return;
+    if (this.dz?.handle(m) || this.game.util.handle(m, this.localId, this.serverNow())) return;
     switch (m.t) {
       case 'welcome':
         this.localId = m.id;
@@ -188,19 +188,12 @@ export class OnlineMode implements GameMode {
         if (isVec3(m.e)) this.game.remoteTracer(this.remotes.muzzle(m.id) ?? m.o, m.e);
         return;
       }
-      case 'throw':
-        if (m.id !== this.localId && isVec3(m.o) && isVec3(m.d)) this.game.grenades.spawn(m.id, m.o, m.d, false);
-        return;
-      case 'flash':
-        if (!isVec3(m.p)) return;
-        this.game.grenades.detonated(m.id);
-        this.game.detonate(m.p);
-        return;
       case 'hit':
         if (m.shooter === this.localId) {
           // Server confirmation: bright red on kill, red + dink on headshot.
           this.game.hud.hitmarker(m.hp <= 0 ? 'kill' : m.head ? 'head' : 'hit');
           if (m.head) this.game.sfx.hit(true);
+          if (m.head && this.game.fx.wantsDink()) this.game.sfx.dink();
         }
         if (m.target === this.localId) {
           this.mhud.health(m.hp);
@@ -238,6 +231,10 @@ export class OnlineMode implements GameMode {
       case 'full':
         this.onFatal?.(`Room ${this.room} is full (10 players max).`);
         return;
+      case 'denied': // server caps / maintenance / admin closed the room
+        this.onFatal?.(m.reason);
+        return;
+      case 'notice': return showNotice(m.text);
     }
   }
 
@@ -287,4 +284,14 @@ export class OnlineMode implements GameMode {
     }
     this.onRoomChange?.();
   }
+}
+
+/** Server-wide admin banner (top centre, 10 s). */
+function showNotice(text: string): void {
+  const el = document.getElementById('notice');
+  if (!el) return;
+  el.textContent = text;
+  el.style.display = 'block';
+  clearTimeout(Number(el.dataset.timer));
+  el.dataset.timer = String(setTimeout(() => { el.style.display = 'none'; }, 10_000));
 }

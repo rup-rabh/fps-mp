@@ -1,5 +1,7 @@
-/** Start-screen lobby: name, create / join private room, offline practice. */
+/** Start-screen lobby: name, create (Public / Private) / join room, Open Rooms list, offline practice. */
 import { ROOM_CODE_RE, makeRoomCode, sanitizeName } from './protocol';
+import { joinPrefs } from './networkInterface';
+import { RoomList } from './roomList';
 
 const NAME_KEY = 'greybox-fps-name';
 /**
@@ -47,6 +49,7 @@ export class Lobby {
   private readonly err = $('lobbyError');
   private readonly created = $('createdPanel');
   private createdCode = '';
+  private readonly rooms = new RoomList((code) => this.go(code, false));
 
   constructor(private readonly actions: LobbyActions) {
     this.nameIn.value = localStorage.getItem(NAME_KEY) ?? '';
@@ -64,10 +67,11 @@ export class Lobby {
       setRoomUrl(this.createdCode);
       $('createdCode').textContent = this.createdCode;
       this.created.style.display = 'block';
+      $<HTMLInputElement>('pubToggle').checked = this.rooms.canCreatePublic; // public caps reached → private
       this.error(null);
     });
     $('copyCreated').addEventListener('click', (e) => void copyInvite(this.createdCode, e.currentTarget as HTMLElement));
-    $('enterCreated').addEventListener('click', () => this.go(this.createdCode));
+    $('enterCreated').addEventListener('click', () => this.go(this.createdCode, $<HTMLInputElement>('pubToggle').checked));
     $('joinBtn').addEventListener('click', () => this.joinTyped());
     $('offlineBtn').addEventListener('click', () => {
       setRoomUrl(null);
@@ -79,21 +83,24 @@ export class Lobby {
     this.el.style.display = 'flex';
     this.created.style.display = 'none';
     this.error(error);
+    this.rooms.start();
   }
 
   hide(): void {
     this.el.style.display = 'none';
+    this.rooms.stop();
   }
 
   private joinTyped(): void {
     const code = this.codeIn.value.trim().toUpperCase();
     if (!ROOM_CODE_RE.test(code)) return this.error('Room codes are 4 letters, e.g. KOLA.');
-    this.go(code);
+    this.go(code, false); // a typed code that doesn't exist yet makes a private room
   }
 
   /** Join straight away: RoomNetwork reports a slow (cold-start) handshake and retries by itself. */
-  private go(code: string): void {
+  private go(code: string, isPublic: boolean): void {
     this.error(null);
+    joinPrefs.public = isPublic;
     setRoomUrl(code);
     this.actions.join(code, sanitizeName(this.nameIn.value));
   }

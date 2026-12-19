@@ -1,14 +1,17 @@
 /**
- * Weapon state machine (ticked at 60 Hz): 5 slots (rifle, pistol, knife,
- * flashbang, AWP), fire / melee / throw, reload + auto-reload, AWP scope,
- * Valorant rifle ADS. Recoil / spread math lives in recoil.ts (room rules from
- * presets.ts). Viewmodels live in their own scene so they never clip into walls.
+ * Weapon state machine (ticked at 60 Hz): 5 key slots (rifle · Deagle / P-12 · knife ·
+ * flash / smoke / HE · AWP), fire / melee / throw, reload + auto-reload, AWP scope,
+ * Valorant rifle ADS, F inspect, Q last weapon. What you carry lives in inventory.ts;
+ * recoil / spread math in recoil.ts (room rules from presets.ts). Viewmodels live in their
+ * own scene so they never clip into walls (viewmodelRig.ts).
  */
 import type { Vec3 } from './mapData';
-import { SLOTS, WEAPONS, meleeInterval, type WeaponDef, type WeaponId } from './weaponDefs';
+import { WEAPONS, isGrenade, meleeInterval, type GrenadeId, type WeaponDef, type WeaponId } from './weaponDefs';
 import { ADS, AUTO_RELOAD_DELAY, DEFAULT_SETTINGS, adsAllowed, type RoomSettings } from './presets';
 import { Recoil, spreadFor } from './recoil';
 import { ViewmodelRig } from './viewmodelRig';
+import { Inventory, type InvLoadout } from './inventory';
+import { flagsFor, type VisualFlags } from './visualTiers';
 
 export { WEAPONS, type WeaponDef, type WeaponId };
 
@@ -32,7 +35,7 @@ export interface ShotFired {
 
 export interface WeaponEvents {
   onFire(shot: ShotFired): void;
-  onThrow(origin: Vec3, dir: Vec3): void;
+  onThrow(origin: Vec3, dir: Vec3, kind: GrenadeId): void;
   onReload(def: WeaponDef): void;
   onDryFire(): void;
   onSwitch(def: WeaponDef): void;
@@ -49,11 +52,11 @@ export class WeaponSystem {
   /** Scope level: 0 = unscoped, n = WEAPONS[current].zoomFov[n-1]. */
   zoom = 0;
   readonly vm: ViewmodelRig;
+  readonly inv = new Inventory();
+  /** Visual-tier flags in force (detailed guns, inspect, …). */
+  vis: VisualFlags = flagsFor(DEFAULT_SETTINGS.visualTier, DEFAULT_SETTINGS.visualFlags);
 
   private last: WeaponId = 'pistol';
-  /** Defusal inventory; null = every weapon (FFA / TDM / warmup / offline). */
-  private loadout: { primary: WeaponId | null; flashes: number } | null = null;
-  private ammo = {} as Record<WeaponId, { mag: number; reserve: number }>;
   private cooldown = 0;
   private reloadTimer = 0;
   private autoReloadTimer = 0;
@@ -64,14 +67,12 @@ export class WeaponSystem {
 
   constructor(private readonly ev: WeaponEvents, aspect: number) {
     this.vm = new ViewmodelRig(aspect, this.current);
-    this.refill();
     this.deployTimer = WEAPONS.rifle.deployTime;
   }
 
   get def(): WeaponDef { return WEAPONS[this.current]; }
-  get mag(): number { return this.ammo[this.current].mag; }
-  get reserve(): number { return this.ammo[this.current].reserve; }
-  get flashbangs(): number { return this.ammo.flash.mag; }
+  get mag(): number { return this.inv.ammo[this.current].mag; }
+  get reserve(): number { return this.inv.ammo[this.current].reserve; }
   get punchPitch(): number { return this.recoil.pitch; }
   get punchYaw(): number { return this.recoil.yaw; }
   /** Move-speed multiplier for the weapon in hand (and scope / ADS state). */
@@ -95,28 +96,20 @@ export class WeaponSystem {
     return { text: `${this.mag} <small>/ ${res}</small>`, low: this.mag <= Math.min(5, d.magSize / 5) };
   }
 
-  /** Knife + pistol always; a primary only if bought; flashbangs only while you have some. */
-  owns(id: WeaponId): boolean {
-    if (id === 'flash') return this.ammo.flash.mag > 0;
-    return !this.loadout || id === 'knife' || id === 'pistol' || this.loadout.primary === id;
+  owns(id: WeaponId): boolean { return this.inv.owns(id); }
+
+  /** Apply a (Defusal) inventory; equips a newly bought gun. */
+  setLoadout(l: InvLoadout | null): void {
+    const gained = this.inv.apply(l);
+    if (gained) this.switchTo(gained);
+    else if (!this.owns(this.current)) this.switchTo(this.inv.best());
   }
 
-  /** Apply a (Defusal) inventory; equips a newly bought primary. */
-  setLoadout(l: { primary: WeaponId | null; flashes: number } | null): void {
-    const gained = l?.primary && l.primary !== this.loadout?.primary ? l.primary : null;
-    this.loadout = l;
-    this.ammo.flash.mag = l ? l.flashes : Math.max(this.ammo.flash.mag, 0);
-    if (gained) {
-      this.ammo[gained] = { mag: WEAPONS[gained].magSize, reserve: WEAPONS[gained].reserve };
-      this.switchTo(gained);
-    } else if (!this.owns(this.current)) {
-      this.switchTo(l?.primary ?? 'pistol');
-    }
-  }
-
-  /** New room rules: ADS only exists for the Valorant rifle. */
+  /** New room rules: ADS only exists for the Valorant rifle; visual tier picks the viewmodels. */
   setRules(r: RoomSettings): void {
     this.rules = r;
+    this.vis = flagsFor(r.visualTier, r.visualFlags);
+    this.vm.setDetailed(this.vis.detailedGuns, this.current);
     if (!adsAllowed(r, this.current)) this.setAds(false);
     if (!r.autoReload) this.autoReloadTimer = 0;
   }
@@ -137,30 +130,21 @@ export class WeaponSystem {
 
   toggleLast(): void { this.switchTo(this.last); }
 
-  /** Weapon keys: 1–5 slots, wheel cycles, Q last weapon, R reload. */
+  /** Weapon keys: 1–5 slots (2 and 4 cycle), wheel, Q last weapon, R reload, F inspect. */
   onKey(code: string): void {
     const slot = /^Digit([1-5])$/.exec(code);
-    if (slot) this.switchTo(SLOTS[Number(slot[1]) - 1]);
-    else if (code === 'WheelDown') this.cycle(1);
-    else if (code === 'WheelUp') this.cycle(-1);
+    const to = slot ? this.inv.pick(Number(slot[1]) - 1, this.current)
+      : code === 'WheelDown' || code === 'WheelUp' ? this.inv.wheel(this.current, code === 'WheelDown' ? 1 : -1) : null;
+    if (to) this.switchTo(to);
     else if (code === 'KeyQ') this.toggleLast();
     else if (code === 'KeyR') this.reload();
+    else if (code === 'KeyF' && this.vis.inspect && this.deployTimer <= 0 && this.reloadTimer <= 0 && this.zoom === 0) this.vm.inspect();
   }
 
-  /** Scroll wheel: next / previous slot (skips an empty flashbang slot). */
-  cycle(step: 1 | -1): void {
-    let i = SLOTS.indexOf(this.current);
-    for (let n = 0; n < SLOTS.length; n++) {
-      i = (i + step + SLOTS.length) % SLOTS.length;
-      if (this.owns(SLOTS[i])) return this.switchTo(SLOTS[i]);
-    }
-  }
-
-  /** Fresh loadout on (re)spawn: full mags, flashbangs, best weapon out, no recoil / scope. */
+  /** Fresh loadout on (re)spawn: full mags, grenades, best weapon out, no recoil / scope. */
   reset(): void {
-    this.refill();
-    if (this.loadout) this.ammo.flash.mag = this.loadout.flashes;
-    const best = this.loadout ? this.loadout.primary ?? 'pistol' : 'rifle';
+    this.inv.refill();
+    const best = this.inv.best();
     if (!this.owns(this.current)) this.current = 'knife'; // so switchTo below always runs from a valid slot
     if (this.current !== best) this.switchTo(best);
     this.last = 'pistol';
@@ -173,11 +157,12 @@ export class WeaponSystem {
   }
 
   reload(): void {
-    const a = this.ammo[this.current];
+    const a = this.inv.ammo[this.current];
     this.autoReloadTimer = 0;
     if (this.def.kind !== 'gun' || this.reloadTimer > 0 || a.mag >= this.def.magSize || a.reserve <= 0) return;
     this.setZoom(0);
     this.setAds(false);
+    this.vm.cancelInspect();
     this.reloadTimer = this.def.reloadTime;
     this.ev.onReload(this.def);
   }
@@ -193,7 +178,8 @@ export class WeaponSystem {
       if (this.reloadTimer <= 0) this.finishReload();
     }
     if (this.switchBackTimer > 0 && (this.switchBackTimer -= dt) <= 0) {
-      this.switchTo(this.last === 'flash' ? 'rifle' : this.last);
+      const next = isGrenade(this.current) ? this.inv.nextGrenade(this.current) : null;
+      this.switchTo(next ?? (this.owns(this.last) && !isGrenade(this.last) ? this.last : this.inv.best()));
       return;
     }
     if (!ctx.trigger) this.triggerLatch = false;
@@ -218,16 +204,18 @@ export class WeaponSystem {
     } else if (def.kind === 'melee') {
       if (ready && (ctx.trigger || ctx.secondary)) {
         const heavy = !ctx.trigger; // left wins if both are held
+        this.vm.cancelInspect();
         this.cooldown = meleeInterval(heavy);
         this.vm.startSwing(heavy ? 0.35 : 0.25, heavy);
         this.ev.onFire({ weapon: def, origin: [...ctx.eye], dir: aim(ctx.yaw, ctx.pitch), heavy });
       }
     } else if (ctx.trigger && !this.triggerLatch && ready && this.mag > 0) {
       this.triggerLatch = true;
-      this.ammo.flash.mag--;
+      this.inv.ammo[this.current].mag--;
       this.cooldown = def.fireInterval;
+      this.vm.cancelInspect();
       this.vm.startSwing(0.3, true);
-      this.ev.onThrow([...ctx.eye], aim(ctx.yaw, ctx.pitch));
+      this.ev.onThrow([...ctx.eye], aim(ctx.yaw, ctx.pitch), this.current as GrenadeId);
       if (this.mag <= 0) this.switchBackTimer = 0.35;
       else this.deployTimer = def.deployTime + 0.3;
     }
@@ -238,10 +226,6 @@ export class WeaponSystem {
   animate(dt: number, speed: number, onGround: boolean): void {
     const deploy = this.deployTimer > 0 ? this.deployTimer / this.def.deployTime : 0;
     this.vm.animate(dt, this.current, speed, onGround, this.reloadProgress, deploy);
-  }
-
-  private refill(): void {
-    for (const id of SLOTS) this.ammo[id] = { mag: WEAPONS[id].magSize, reserve: WEAPONS[id].reserve };
   }
 
   private setZoom(level: number): void {
@@ -257,7 +241,7 @@ export class WeaponSystem {
   }
 
   private finishReload(): void {
-    const a = this.ammo[this.current];
+    const a = this.inv.ammo[this.current];
     const take = Math.min(this.def.magSize - a.mag, a.reserve);
     a.mag += take;
     a.reserve -= take;
@@ -266,7 +250,7 @@ export class WeaponSystem {
 
   private fireGun(ctx: FireContext): void {
     const def = this.def;
-    const a = this.ammo[this.current];
+    const a = this.inv.ammo[this.current];
     a.mag--;
     this.triggerLatch = true;
     if (a.mag === 0 && a.reserve > 0 && this.rules.autoReload) this.autoReloadTimer = AUTO_RELOAD_DELAY;

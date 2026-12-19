@@ -49,10 +49,10 @@ export class BuyMenu {
   /** Keys while pointer-locked (from the game's Input). True = consumed (no weapon switch). */
   handleKey(code: string): boolean {
     if (!this.isOpen) return false;
-    const n = /^Digit([1-4])$/.exec(code);
+    const n = /^Digit([1-7])$/.exec(code);
     if (n) this.onBuy(BUY_ORDER[Number(n[1]) - 1]);
     else if (code === 'KeyB') this.close(true);
-    else return code === 'Digit5'; // no slot switching while shopping
+    else return /^Digit\d$/.test(code); // no slot switching while shopping
     return true;
   }
 
@@ -90,7 +90,7 @@ export class BuyMenu {
   /** Cursor unlocked (the game's Input ignores keys then): the keyboard still works here. */
   private readonly onUnlockedKey = (e: KeyboardEvent): void => {
     if (!this.isOpen || e.repeat || document.pointerLockElement) return;
-    const n = /^Digit([1-4])$/.exec(e.code);
+    const n = /^Digit([1-7])$/.exec(e.code);
     if (n) {
       e.preventDefault();
       this.onBuy(BUY_ORDER[Number(n[1]) - 1]);

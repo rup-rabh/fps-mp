@@ -1,4 +1,5 @@
 /** Multiplayer HUD: killfeed, TAB scoreboard, health, damage vignette + direction, death overlay, net banner. */
+import { accentHex } from './teamColors';
 import type { MatchMode, RosterEntry, Team } from './protocol';
 
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
@@ -97,7 +98,7 @@ export class MultiHud {
       : mode === 'tdm' ? `<span class="red">RED ${teamScore('red')}</span> · <span class="blue">${teamScore('blue')} BLUE</span>`
       : 'FREE-FOR-ALL';
     const rows = sorted.map((r) => `<tr class="${r.id === localId ? 'me' : ''}">
-      <td class="${mode !== 'ffa' ? r.team : 'ffa'}">${esc(r.name)}</td><td>${mode !== 'ffa' ? label(r.team) : '—'}</td>
+      <td class="${mode !== 'ffa' ? r.team : 'ffa'}"><i class="swatch" style="background:#${accentHex(r.accent).toString(16).padStart(6, '0')}"></i>${esc(r.name)}</td><td>${mode !== 'ffa' ? label(r.team) : '—'}</td>
       <td>${r.kills}</td><td>${r.deaths}</td><td>${r.ping}</td></tr>`).join('');
     this.board.innerHTML = `<div class="sbHead">ROOM ${esc(room)} · ${head} · ${roster.length}/10</div>
       <table><tr><th>NAME</th><th>TEAM</th><th>K</th><th>D</th><th>PING</th></tr>${rows}</table>`;

@@ -11,6 +11,7 @@ import { Synth } from './synth';
 
 const SHOT_REACH: Record<WeaponId, number> = {
   awp: REACH.awp, rifle: REACH.rifle, pistol: REACH.pistol, knife: REACH.knife, flash: REACH.flash,
+  deagle: REACH.deagle, smoke: REACH.flash, he: REACH.flash,
 };
 
 export class Sfx extends Synth {
@@ -37,6 +38,13 @@ export class Sfx extends Synth {
       if (remote) this.tone(t, 'sine', 62 * v, 26, 0.9, 0.7); // rolling far-off thunder
       this.bolt(t + 0.45);
       return remote ? 0.95 : 0.85;
+    }
+    if (id === 'deagle') { // big-bore handgun: loud deep boom + sharp crack, long tail
+      this.noiseBurst(t, 0.3, 'lowpass', 3200 * v, 260, 0.6, 1.25);
+      this.noiseBurst(t, 0.04, 'highpass', 1800, 1800, 0.6, 0.6); // crack
+      this.tone(t, 'sine', 82 * v, 32, 0.32, 1.2); // chest thump
+      if (remote) this.tone(t, 'sine', 58 * v, 28, 0.6, 0.5); // far-off rumble
+      return remote ? 0.65 : 0.35;
     }
     if (id === 'rifle') {
       this.noiseBurst(t, 0.18, 'lowpass', 5000 * v, 700, 0.7, 0.9);
@@ -104,6 +112,29 @@ export class Sfx extends Synth {
       this.tone(t, 'sine', 70, 35, 0.35, 0.9);
       return 0.5;
     });
+  }
+
+  /** HE grenade: low punchy boom (shorter than the C4). */
+  heAt(pos: Vec3): void {
+    this.spatial(pos, REACH.he, (t) => {
+      this.noiseBurst(t, 0.8, 'lowpass', 2600, 90, 0.5, 1.5);
+      this.tone(t, 'sine', 55, 22, 0.7, 1.3);
+      this.noiseBurst(t, 0.06, 'highpass', 1600, 1600, 0.5, 0.5);
+      return 0.9;
+    });
+  }
+
+  /** Smoke grenade pops: soft hiss that tails off. */
+  smokeAt(pos: Vec3): void {
+    this.spatial(pos, REACH.smoke, (t) => { this.noiseBurst(t, 2.2, 'bandpass', 3200, 1400, 0.8, 0.35); return 2.2; });
+  }
+
+  /** Headshot on a helmet-less target: metallic dink (Light tier and up). */
+  dink(): void {
+    const t = this.now();
+    if (t === null) return;
+    this.tone(t, 'triangle', 2900, 2700, 0.09, 0.28);
+    this.tone(t, 'sine', 5200, 5000, 0.05, 0.12);
   }
 
   /** Footstep: soft heel thump + scuff. Your own play centred and quiet (and obey the sounds rule too). */

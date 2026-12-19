@@ -7,6 +7,8 @@ import type { HitTarget, RayHit } from './hitscan';
 import type { ShotFired } from './weapons';
 import { hitDamage, isBackstab } from './weaponDefs';
 import { StepTracker } from './footsteps';
+import { heDamage } from './utilityRules';
+import { scaleDamage } from './tuning';
 
 const BOT_YAW = 0; // bots face -Z (their visor side)
 
@@ -43,7 +45,7 @@ export class OfflineMode implements GameMode {
       const head = hit.target.part === 'head';
       const bot = this.bots.bots.find((b) => b.id === hit.target!.id);
       const back = melee && shot.heavy && !!bot && isBackstab(this.game.player.pos, bot.pos, BOT_YAW);
-      const damage = hitDamage(shot.weapon, head, shot.heavy, back);
+      const damage = scaleDamage(this.game.rules, shot.weapon.id, hitDamage(shot.weapon, head, shot.heavy, back, hit.t));
       const res = this.bots.damage(hit.target.id, damage);
       if (res) {
         if (!melee) s.hits++;
@@ -54,6 +56,7 @@ export class OfflineMode implements GameMode {
         // Offline damage is local, so "confirmation" is immediate.
         hud.hitmarker(res.killed ? 'kill' : head && !melee ? 'head' : 'hit');
         if (head && !melee) sfx.hit(true);
+        if (head && !melee && this.game.fx.wantsDink()) sfx.dink();
         if (res.killed) sfx.kill();
         const tag = back ? 'BACKSTAB ' : head && !melee ? 'HEADSHOT ' : '';
         hud.log(`${tag}${hit.target.id} −${damage}${res.killed ? ' · KILLED' : ` · ${res.health} hp`}`, tag ? 'head' : '');
@@ -62,7 +65,21 @@ export class OfflineMode implements GameMode {
     this.game.hud.stats(s.kills, s.shots, s.hits, s.heads);
   }
 
-  onThrow(_origin: Vec3, _dir: Vec3): void { /* the local grenade detonates itself */ }
+  onThrow(): void { /* the local grenade detonates itself */ }
+
+  /** Your HE went off: same falloff + wall rule as the server. */
+  onBlast(p: Vec3): void {
+    for (const b of this.bots.bots) {
+      const dmg = b.alive ? scaleDamage(this.game.rules, 'he', heDamage(p, b.pos, this.game.map.boxes)) : 0;
+      const res = dmg > 0 ? this.bots.damage(b.id, dmg) : null;
+      if (!res) continue;
+      if (res.killed) { this.score.kills++; this.game.sfx.kill(); }
+      this.game.hud.hitmarker(res.killed ? 'kill' : 'hit');
+      this.game.hud.log(`HE ${b.id} −${dmg}${res.killed ? ' · KILLED' : ` · ${res.health} hp`}`);
+    }
+    const s = this.score;
+    this.game.hud.stats(s.kills, s.shots, s.hits, s.heads);
+  }
 
   tick(dt: number): void {
     this.bots.tick(dt);

@@ -1,57 +1,68 @@
 /**
- * Client flashbangs: projectile visuals (pure-math bounce from flashbang.ts,
- * ticked at 60 Hz) and the CSS white-out overlay for being blinded.
+ * Client grenades (flash / smoke / HE): projectile visuals (pure-math bounce from
+ * flashbang.ts, ticked at 60 Hz) and the CSS white-out overlay for being blinded.
  * Offline, grenades detonate themselves after the fuse. Online the server
  * times the detonation and the room is told where it went off.
  */
 import * as THREE from 'three';
 import type { MapData, Vec3 } from './mapData';
 import { FLASH, blindOpacity, stepGrenade, throwGrenade, type Blind, type GrenadeState } from './flashbang';
+import { FUSE } from './utilityRules';
+import type { GrenadeId } from './weaponDefs';
 
 const geo = new THREE.BoxGeometry(0.1, 0.16, 0.1);
-const mat = new THREE.MeshLambertMaterial({ color: 0x4d5a3a });
+const MATS: Record<GrenadeId, THREE.Material> = { // same colour code as the viewmodels
+  flash: new THREE.MeshLambertMaterial({ color: 0x3f6fb8 }),
+  smoke: new THREE.MeshLambertMaterial({ color: 0x8c9094 }),
+  he: new THREE.MeshLambertMaterial({ color: 0x5d6b3a }),
+};
 
-interface Live { owner: string; g: GrenadeState; mesh: THREE.Mesh; auto: boolean }
+interface Live { owner: string; kind: GrenadeId; g: GrenadeState; mesh: THREE.Mesh; auto: boolean; steps: number }
 
 export class Grenades {
   private live: Live[] = [];
 
   constructor(
     private readonly scene: THREE.Scene,
-    private readonly onDetonate: (pos: Vec3, owner: string) => void,
+    private readonly onDetonate: (pos: Vec3, owner: string, kind: GrenadeId) => void,
     private readonly onBounce: (pos: Vec3) => void,
   ) {}
 
   get count(): number { return this.live.length; }
 
   /** `auto`: detonate locally after the fuse (offline). Otherwise wait for `detonated()`. */
-  spawn(owner: string, origin: Vec3, dir: Vec3, auto: boolean): void {
-    const mesh = new THREE.Mesh(geo, mat);
+  spawn(owner: string, origin: Vec3, dir: Vec3, auto: boolean, kind: GrenadeId = 'flash'): void {
+    const mesh = new THREE.Mesh(geo, MATS[kind]);
     const g = throwGrenade(origin, dir);
     mesh.position.set(...g.p);
     this.scene.add(mesh);
-    this.live.push({ owner, g, mesh, auto });
+    this.live.push({ owner, kind, g, mesh, auto, steps: 0 });
   }
 
   /** Fixed 60 Hz. */
   tick(world: MapData): void {
     for (const l of [...this.live]) {
-      if (stepGrenade(l.g, world)) this.onBounce(l.g.p);
+      const fuse = FUSE[l.kind];
+      if (l.g.t < fuse - 1e-6) { // (resting on the floor until the server's event: stop stepping)
+        if (stepGrenade(l.g, world)) this.onBounce(l.g.p);
+        l.steps++;
+      } else l.g.t += FLASH.step;
       l.mesh.position.set(...l.g.p);
       l.mesh.rotation.x += l.g.v[2] * 0.02;
       l.mesh.rotation.z -= l.g.v[0] * 0.02;
-      if (l.g.t >= FLASH.fuse - 1e-6 && l.auto) {
+      const settled = l.kind === 'smoke' && l.steps > 21 && Math.hypot(l.g.v[0], l.g.v[1], l.g.v[2]) < 0.05;
+      if ((l.g.t >= fuse - 1e-6 || settled) && l.auto) {
         this.remove(l);
-        this.onDetonate([...l.g.p], l.owner);
-      } else if (l.g.t > FLASH.fuse + 1.5) {
+        this.onDetonate([...l.g.p], l.owner, l.kind);
+      } else if (l.g.t > fuse + 1.5) {
         this.remove(l); // server event never came (e.g. thrower left)
       }
     }
   }
 
-  /** Online: the server says `owner`'s oldest grenade went off. */
-  detonated(owner: string): void {
-    const l = this.live.find((x) => x.owner === owner && !x.auto);
+  /** Online: the server says `owner`'s oldest grenade of this kind went off. */
+  detonated(owner: string, kind: GrenadeId = 'flash'): void {
+    const l = this.live.find((x) => x.owner === owner && x.kind === kind && !x.auto);
     if (l) this.remove(l);
   }
 

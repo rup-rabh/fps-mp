@@ -11,6 +11,7 @@
  */
 import type { MapBox, SpawnPoint, Vec3 } from './mapData';
 import { DEFAULT_SETTINGS, TAGGING, moveTuning, type MoveTuning } from './presets';
+import { LAND_SLOW } from './tuning';
 
 export interface MoveInput {
   forward: boolean;
@@ -68,6 +69,8 @@ export class PlayerController {
   eyeHeight: number = C.standEye;
   prevEyeHeight: number = C.standEye;
   private jumpHeld = false;
+  private jumped = false; // airborne from a jump (bunny-hop rule on landing)
+  private airCap = Infinity; // bunny hop off: air control can't push past the take-off speed
   private spawnPoint: SpawnPoint | null = null;
 
   constructor(private boxes: readonly MapBox[]) {}
@@ -146,6 +149,8 @@ export class PlayerController {
     if (input.jump && !this.jumpHeld && this.onGround) {
       this.vel[1] = C.jumpVelocity;
       this.onGround = false;
+      this.jumped = true;
+      this.airCap = Math.max(this.horizontalSpeed, 0.5);
     }
     this.jumpHeld = input.jump;
 
@@ -155,7 +160,7 @@ export class PlayerController {
       const sp = this.horizontalSpeed; // tagged: the slow bites at once
       if (tagged && sp > maxSpeed) { this.vel[0] *= maxSpeed / sp; this.vel[2] *= maxSpeed / sp; }
     } else {
-      this.accelerate(wx, wz, wishSpeed, T.airAccel, dt);
+      this.accelerate(wx, wz, T.bhop || !this.jumped ? wishSpeed : Math.min(wishSpeed, this.airCap), T.airAccel, dt);
     }
     this.vel[1] = Math.max(this.vel[1] - C.gravity * T.gravityScale * dt, -C.maxFall);
 
@@ -165,6 +170,10 @@ export class PlayerController {
     this.moveAxis(2, this.vel[2] * dt, grounded);
     this.moveAxis(1, this.vel[1] * dt);
     if (grounded && !this.onGround && this.vel[1] <= 0) this.stepDown();
+    if (!grounded && this.onGround && this.jumped) { // landed from a jump
+      this.jumped = false;
+      if (!T.bhop) { this.vel[0] *= LAND_SLOW; this.vel[2] *= LAND_SLOW; } // no bunny hop: every landing costs speed
+    }
 
     if (this.pos[1] < C.killY && this.spawnPoint) this.spawn(this.spawnPoint);
   }

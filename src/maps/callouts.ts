@@ -8,8 +8,10 @@
  * plans (column / row ranges, inclusive), converted the same way grid.ts places tiles.
  */
 import type { MapId, Vec3 } from '../mapData';
+import { FOUNDRY_CALLOUTS } from './foundry';
 
-export interface Callout { name: string; minX: number; maxX: number; minZ: number; maxZ: number }
+/** `maxY`: only below this height (a passage under a bridge shares its X / Z with the floor above). */
+export interface Callout { name: string; minX: number; maxX: number; minZ: number; maxZ: number; maxY?: number }
 
 const r = (name: string, minX: number, maxX: number, minZ: number, maxZ: number): Callout => ({ name, minX, maxX, minZ, maxZ });
 
@@ -76,10 +78,13 @@ const ALLEYWAY = tiles(25, 23, true, [
 
 export const CALLOUTS: Record<MapId, Callout[]> = {
   arena: ARENA, odc: ODC_FLOOR, odc2: ODC2, sandstone: SANDSTONE, courtyard: COURTYARD, alleyway: ALLEYWAY,
+  foundry: FOUNDRY_CALLOUTS,
 };
 
 /** Callout name at a floor position ('' outside every zone). */
 export function calloutAt(map: MapId, p: Readonly<Vec3> | readonly [number, number, number]): string {
-  for (const c of CALLOUTS[map]) if (p[0] >= c.minX && p[0] <= c.maxX && p[2] >= c.minZ && p[2] <= c.maxZ) return c.name;
+  for (const c of CALLOUTS[map]) {
+    if (p[0] >= c.minX && p[0] <= c.maxX && p[2] >= c.minZ && p[2] <= c.maxZ && (c.maxY === undefined || p[1] <= c.maxY)) return c.name;
+  }
   return '';
 }

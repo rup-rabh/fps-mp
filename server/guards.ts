@@ -52,10 +52,10 @@ export function anchorAt(g: GuardState, p: Vec3, now: number): void {
 }
 
 /** Is a reported position reachable from the last accepted one? Accepting moves the anchor. */
-export function moveOk(g: GuardState, p: Vec3, now: number): boolean {
+export function moveOk(g: GuardState, p: Vec3, now: number, speedMult = 1): boolean {
   const a = g.anchor;
   const dt = Math.max(0, now - a.t) / 1000;
-  const ok = now <= g.trustUntil || Math.hypot(p[0] - a.p[0], p[2] - a.p[2]) <= MAX_MOVE_SPEED * SPEED_SLACK * dt + MOVE_SLACK_M;
+  const ok = now <= g.trustUntil || Math.hypot(p[0] - a.p[0], p[2] - a.p[2]) <= MAX_MOVE_SPEED * Math.max(1, speedMult) * SPEED_SLACK * dt + MOVE_SLACK_M;
   if (ok) g.anchor = { p: [p[0], p[1], p[2]], t: now };
   return ok;
 }

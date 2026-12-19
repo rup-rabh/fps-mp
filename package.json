@@ -17,6 +17,9 @@
     "test:audio": "tsx tests/audio.test.ts",
     "test:netcode": "tsx tests/netcode.test.ts",
     "test:tactical": "tsx tests/tactical.test.ts",
+    "test:arsenal2": "tsx tests/arsenal2.test.ts",
+    "test:tuning": "tsx tests/tuning.test.ts",
+    "test:release": "tsx tests/release.test.ts && tsx tests/release.server.test.ts",
     "test:maps": "tsx tests/maps.test.ts && tsx tests/maps.odc2.test.ts && tsx tests/maps.outdoor.test.ts"
   },
   "dependencies": {
