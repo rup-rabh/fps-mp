@@ -9,6 +9,8 @@
  */
 export type GunplayPreset = 'csgo' | 'valorant';
 export type GravityMode = 'normal' | 'low';
+export type RoundsToWin = 5 | 7 | 13;
+export const ROUNDS_TO_WIN: readonly RoundsToWin[] = [5, 7, 13];
 
 export interface RoomSettings {
   preset: GunplayPreset;
@@ -16,12 +18,13 @@ export interface RoomSettings {
   sounds: boolean; // spatial world audio (other players, grenades, bomb); own gun + UI always play
   gravity: GravityMode;
   autoReload: boolean;
+  roundsToWin: RoundsToWin; // Bomb Defusal match length: first to N (halftime after N − 1 rounds)
 }
 
 export const PRESETS: readonly GunplayPreset[] = ['csgo', 'valorant'];
 export const PRESET_BADGE: Record<GunplayPreset, string> = { csgo: 'CS:GO', valorant: 'VALO' };
 export const DEFAULT_SETTINGS: Readonly<RoomSettings> = Object.freeze({
-  preset: 'csgo', recoil: true, sounds: true, gravity: 'normal', autoReload: true,
+  preset: 'csgo', recoil: true, sounds: true, gravity: 'normal', autoReload: true, roundsToWin: 7,
 });
 
 /** Merge an untrusted (partial) patch into `base`; unknown keys and bad values are ignored. */
@@ -31,12 +34,14 @@ export function sanitizeSettings(raw: unknown, base: RoomSettings = DEFAULT_SETT
   const r = raw as Record<string, unknown>;
   if (PRESETS.includes(r.preset as GunplayPreset)) out.preset = r.preset as GunplayPreset;
   if (r.gravity === 'normal' || r.gravity === 'low') out.gravity = r.gravity;
+  if (ROUNDS_TO_WIN.includes(r.roundsToWin as RoundsToWin)) out.roundsToWin = r.roundsToWin as RoundsToWin;
   for (const k of ['recoil', 'sounds', 'autoReload'] as const) if (typeof r[k] === 'boolean') out[k] = r[k] as boolean;
   return out;
 }
 
 export const sameSettings = (a: RoomSettings, b: RoomSettings): boolean =>
-  a.preset === b.preset && a.recoil === b.recoil && a.sounds === b.sounds && a.gravity === b.gravity && a.autoReload === b.autoReload;
+  a.preset === b.preset && a.recoil === b.recoil && a.sounds === b.sounds && a.gravity === b.gravity && a.autoReload === b.autoReload
+  && a.roundsToWin === b.roundsToWin;
 
 // ---------- movement ----------
 

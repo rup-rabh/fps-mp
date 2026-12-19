@@ -24,6 +24,7 @@ import { getMap, isMapId } from './maps';
 import type { CamPose } from './spectate';
 import { sanitizeSettings, type RoomSettings } from './presets';
 import { StepTracker } from './footsteps';
+import type { RadarInfo } from './radar';
 
 const TICKS_PER_SEND = Math.round(60 / SEND_HZ); // 3 at 20 Hz
 
@@ -36,6 +37,8 @@ export class OnlineMode implements GameMode {
   roster: RosterEntry[] = [];
   /** Called when roster / mode / host changes (pause menu refresh). */
   onRoomChange: (() => void) | null = null;
+  /** Chat line received (rendered by chat.ts). */
+  onChat: ((m: Extract<ServerMsg, { t: 'chat' }>) => void) | null = null;
   /** Called on unrecoverable errors (room full) → back to lobby. */
   onFatal: ((msg: string) => void) | null = null;
 
@@ -83,6 +86,8 @@ export class OnlineMode implements GameMode {
   setSolo(on: boolean): void { this.net.send({ t: 'solo', on }); }
   serverNow(): number { return this.feed.clock.serverNow(performance.now()); }
   send(m: ClientMsg): void { this.net.send(m); }
+  sendChat(text: string, team: boolean): void { this.net.send({ t: 'chat', text, team: team ? 1 : undefined }); }
+  radar(): RadarInfo { return this.remotes.radar(this.matchMode, this.localTeam, this.localId, this.game.player.pos, this.dz?.r ?? null); }
 
   get isHost(): boolean { return this.localId !== '' && this.localId === this.hostId; }
 
@@ -224,6 +229,8 @@ export class OnlineMode implements GameMode {
       case 'spawn':
         if (m.id === this.localId) this.spawnSelf(m.spawn, m.hp);
         return;
+      case 'chat':
+        return this.onChat?.(m);
       case 'room_settings':
         this.game.setRules(sanitizeSettings(m.s));
         this.onRoomChange?.();

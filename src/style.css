@@ -177,3 +177,28 @@ body { font: 13px/1.4 ui-monospace, Consolas, monospace; color: #eee; user-selec
 #mapSelect { display: block; width: 100%; margin-top: 4px; padding: 6px; font: inherit; color: #eee; background: #1d2128; border: 1px solid #333; }
 #mapSelect:disabled { opacity: .55; }
 #mapHint { opacity: .6; font-size: 11px; }
+
+/* ---------- radar + callout (top-left, under the FPS line) ---------- */
+.radar { position: fixed; left: 10px; top: 28px; width: 168px; }
+.radar canvas { display: block; background: rgba(8,12,18,.62); border: 1px solid rgba(255,255,255,.16); border-radius: 6px;
+  box-shadow: 0 2px 10px rgba(0,0,0,.35); }
+.radarCallout { margin-top: 4px; text-align: center; font-size: 12px; font-weight: bold; letter-spacing: 1.5px; text-transform: uppercase;
+  color: #e8edf3; min-height: 15px; }
+
+/* ---------- chat (bottom-left, above money / HP) ---------- */
+.chatLog { position: fixed; left: 20px; bottom: 156px; width: 420px; max-width: 46vw; font-size: 13px; line-height: 1.35; }
+.chatRow { padding: 1px 6px; margin-top: 2px; background: rgba(0,0,0,.32); width: fit-content; max-width: 100%;
+  overflow-wrap: anywhere; transition: opacity .6s; }
+.chatRow.fade { opacity: 0; }
+.chatRow .team { color: #9fe27a; font-weight: bold; }
+.chatRow .name { font-weight: bold; color: #f2f2f2; }
+.chatRow .name.red { color: #ff9a3c; }
+.chatRow .name.blue { color: #6fb4ff; }
+.chatRow .at { color: #ffd24a; font-size: 11px; }
+.chatRow.system { color: #ffd24a; font-style: italic; }
+.chatBox { position: fixed; left: 20px; bottom: 124px; width: 420px; max-width: 46vw; display: flex; gap: 6px; align-items: center;
+  padding: 4px 8px; background: rgba(0,0,0,.6); border: 1px solid rgba(255,255,255,.25); pointer-events: auto; }
+.chatBox span { font-size: 12px; font-weight: bold; color: #ddd; }
+.chatBox span.team { color: #9fe27a; }
+.chatBox input { flex: 1; min-width: 0; font: inherit; font-size: 13px; color: #fff; background: transparent; border: 0; outline: 0; }
+#menu .row2.ms.ft button { margin-bottom: 0; }

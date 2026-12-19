@@ -73,8 +73,11 @@ away = 0.4 s flash; behind a wall = nothing.
 
 ## Bomb Defusal (`DEFUSAL`)
 
-Host picks **BOMB DEFUSAL** in the ESC room panel. Red = **T**, blue = **CT**. First to 7 rounds;
-sides (and money) swap after round 6; the match-end board shows for 6 s, then a new match starts.
+Host picks **BOMB DEFUSAL** in the ESC room panel. Red = **T**, blue = **CT**. Match length is a host
+setting (ESC → Match Settings → DEFUSAL LENGTH): **Quick FT5**, **Short FT7** (default) or **Full FT13**.
+Sides (and money) swap after `roundsToWin − 1` rounds (4 / 6 / 12); changing the length restarts the
+match. The match-end board shows for 6 s, then a new match starts. Everyone starts each round on their
+side's fixed spawns.
 
 - **Rounds:** 5 s freeze (look + buy, no moving/shooting) → 1:55 live, no respawns → 4 s result banner.
   T win: all CTs dead or the C4 explodes. CT win: all Ts dead (C4 not planted), defuse, or time runs out.
@@ -120,6 +123,7 @@ Rendering merges all boxes per material (Arena 4, Sandstone 5, Courtyard 4, Alle
 ```
 npm run test:math     # flash blind / grenade bounce / backstab / move speed (no server)
 npm run test:defusal  # full simulated Defusal match on a fake clock (no server)
+npm run test:tactical # callouts on every map, fair FFA/team spawns, FT5/7/13 halftime + win, chat limits + team isolation, radar fairness
 npm run test:netcode  # binary codec + size, delta/keyframes, 200 ms rewind cap, fire-rate + teleport guards, Defusal privacy, gzip/immutable HTTP
 npm run test:audio    # spatial mix: pan, distance gain + tone, wall occlusion, front/back; footstep strides; voice cap + cleanup
 npm run test:presets  # auto-reload, CS:GO spray / Valorant burst reset + ADS + decel, recoil off, low gravity, host-only room_settings
@@ -128,9 +132,24 @@ npm start             # then, in another terminal:
 npm run test:server   # AWP one-shot, knife slash/stab/backstab/reach, flashbang timing + limit
 ```
 
+## Tactical HUD
+- **Radar** (`src/radar.ts`, top-left, turns with you): the map's walls, low cover, raised floors, glass and
+  bomb-site outlines are baked once per map; each frame is one rotated blit + dots. It only shows what you
+  could know: teammates always; enemies while you have a direct line of sight or for 1.2 s after they fire;
+  the planted C4 to everyone (blinking); a carried / dropped C4 to Ts only (or to a CT who can see the
+  dropped bomb). Hidden in the lobby and the ESC menu.
+- **Callouts** (`src/maps/callouts.ts`): named zones on every map (e.g. ODC: Conference Room, Big Glass,
+  Main Passage, Yellow Wall, Andy's Corner). Your current one shows under the radar; team chat carries it.
+- **Fair spawns** (`server/spawns.ts`): FFA picks the spawn farthest from alive enemies that none of them can
+  see (or stand next to). TDM / Defusal start everyone on fixed team spawns; TDM respawns use an unwatched
+  team spawn, else a safe spot on the team's half.
+- **Chat** (`src/chat.ts`, `server/chat.ts`): max 120 chars, 1 message/s per player, plain text only;
+  team chat is sent only to the sender's team. The last 5 lines fade out after 7 s.
+
 ## Controls
 WASD move · Shift walk · Space jump · Ctrl or C crouch · Mouse1 fire · R reload · 1/2/Q weapons ·
-Tab scoreboard · Esc menu (sensitivity, volume, room/mode, leave) · Defusal: hold E plant/defuse, B buy.
+Tab scoreboard · Esc menu (sensitivity, volume, room/mode, leave) · Defusal: hold E plant/defuse, B buy ·
+**Y** all chat · **U** team chat (all chat in FFA). Enter sends, Esc cancels (click the game to resume).
 Browsers reserve Ctrl+W, so use C to crouch while holding W.
 
 ## Netcode

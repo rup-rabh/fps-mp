@@ -9,7 +9,8 @@ import type { Vec3 } from './mapData';
 import type { HitTarget } from './hitscan';
 import type { StepTracker } from './footsteps';
 import { HITBOX, hitboxesFor } from './hitboxes';
-import type { MatchMode, RosterEntry, SnapPlayer, Team } from './protocol';
+import type { MatchMode, RosterEntry, RoundState, SnapPlayer, Team } from './protocol';
+import type { RadarInfo } from './radar';
 import type { WeaponId } from './weaponDefs';
 
 const COLORS = { red: 0xc0392b, blue: 0x2f6fd6, ffa: 0xd08a2a } as const;
@@ -48,6 +49,7 @@ class Remote {
   pitch = 0;
   readonly flash: THREE.Mesh;
   flashT = 0;
+  shotAt = -Infinity; // performance.now() of their last gunshot (radar reveal)
   private tagKey = '';
 
   constructor(readonly id: string) {
@@ -240,7 +242,19 @@ export class RemotePlayers {
   /** 40 ms unlit muzzle flash on a remote player's gun. */
   fired(id: string): void {
     const r = this.remotes.get(id);
+    if (r) r.shotAt = performance.now();
     if (r && r.weapon !== 'knife' && r.weapon !== 'flash') r.flashT = MUZZLE_FLASH_S;
+  }
+
+  /** What the radar may consider (it applies the line-of-sight / gunshot rules itself). */
+  radar(mode: MatchMode, team: Team | null, localId: string, me: Vec3, r: RoundState | null): RadarInfo {
+    const blips = [...this.remotes.values()].filter((o) => o.alive && o.buffer.length)
+      .map((o) => ({ id: o.id, p: o.shown, mate: mode !== 'ffa' && o.team === team, shotAt: o.shotAt }));
+    const b = r?.bomb;
+    const carrier = b?.s === 'carried' && b.id ? (b.id === localId ? me : this.position(b.id)) : null;
+    const bomb = b?.s === 'planted' || b?.s === 'dropped' ? (b.p ? { p: b.p, s: b.s } : null) : carrier ? { p: carrier, s: 'carried' as const } : null;
+    const side = mode === 'defusal' && team ? (team === 'red' ? 'T' : 'CT') : null;
+    return { blips, bomb, side, team: mode === 'ffa' ? null : team };
   }
 
   position(id: string): Vec3 | null {

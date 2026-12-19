@@ -25,8 +25,6 @@ export const DEFUSAL = {
   defuseRange: 2.0,
   pickupRange: 1.5,
   buyWindowMs: 15_000, // after LIVE starts
-  winRounds: 7,
-  halfRounds: 6, // sides swap after this many rounds
   startMoney: 800,
   maxMoney: 16_000,
   killReward: 300,

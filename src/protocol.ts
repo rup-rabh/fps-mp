@@ -55,6 +55,9 @@ export interface SpawnInfo {
 }
 
 /** Bomb Defusal round state (server times are server-clock ms). Broadcast on change + every 1 s. */
+export const CHAT_MAX = 120; // characters
+export const CHAT_GAP_MS = 1000; // one message per second per player
+
 export interface RoundState {
   phase: Phase;
   endsAt: number; // phase end (LIVE + planted: the detonation time)
@@ -67,6 +70,7 @@ export interface RoundState {
   act: { kind: 'plant' | 'defuse'; id: string; start: number; end: number } | null;
   win: { side: Side; reason: string } | null;
   matchWinner: Side | null;
+  toWin: number; // rounds needed to win the match (5 / 7 / 13); halftime after toWin − 1
   solo: boolean;
 }
 
@@ -87,7 +91,8 @@ export type ClientMsg =
   | { t: 'use'; on: boolean } // E held: plant / defuse
   | { t: 'solo'; on: boolean } // host: 1-player test rounds
   | { t: 'map'; map: MapId } // host: switch map (resets the match)
-  | { t: 'settings'; s: Partial<RoomSettings> }; // host: change room rules (no reset)
+  | { t: 'settings'; s: Partial<RoomSettings> } // host: change room rules (a new roundsToWin restarts Defusal)
+  | { t: 'chat'; text: string; team?: 1 }; // team: 1 → own team only (all chat in FFA)
 
 export type ServerMsg =
   | { t: 'welcome'; id: string; spawn: SpawnInfo; mode: MatchMode; map: MapId; hostId: string; roster: RosterEntry[]; alive?: 0 | 1; epoch: number } // epoch: server ms at snapshot time 0
@@ -105,7 +110,8 @@ export type ServerMsg =
   | { t: 'loadout'; l: Loadout }
   | { t: 'buyres'; item: BuyItem; ok: boolean; reason?: string }
   | { t: 'c4'; ev: C4Event; id: string; p?: Vec3 }
-  | { t: 'room_settings'; s: RoomSettings }; // on join and on every host change
+  | { t: 'room_settings'; s: RoomSettings } // on join and on every host change
+  | { t: 'chat'; id: string; name: string; text: string; team?: 1; at?: string }; // at: sender's callout (team chat)
 
 export function encode(msg: ClientMsg | ServerMsg): string {
   return JSON.stringify(msg);

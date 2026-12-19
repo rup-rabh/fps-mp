@@ -1,7 +1,7 @@
 /**
  * Bomb Defusal round loop (server-authoritative): warmup → FREEZE (5 s) →
- * LIVE (1:55, no respawns) → ROUND_END (4 s) → … first to 7, sides swap after
- * round 6, match-end board for 6 s, then a fresh match. Owns the C4 (bomb.ts),
+ * LIVE (1:55, no respawns) → ROUND_END (4 s) → … first to roundsToWin (5 / 7 / 13), sides
+ * swap after roundsToWin − 1 rounds, match-end board for 6 s, then a fresh match. Owns the C4 (bomb.ts),
  * the economy and the buy menu validation. Driven by GameRoom.tick(now).
  */
 import { RESPAWN_MS, type RoundState, type ServerMsg } from '../src/protocol';
@@ -25,11 +25,13 @@ export class Defusal {
   private streak: Record<Side, number> = { T: 0, CT: 0 };
   private win: RoundState['win'] = null;
   private matchWinner: Side | null = null;
+  private toWin = 7; // locked per match from the room's roundsToWin (a change restarts it)
   private had: Record<Side, boolean> = { T: false, CT: false };
   private dirty = true;
   private lastSent = 0;
 
   constructor(private readonly room: RoomCtx) {
+    this.toWin = room.settings.roundsToWin;
     for (const p of room.players.values()) this.resetEconomy(p);
   }
 
@@ -136,7 +138,7 @@ export class Defusal {
     return {
       phase: this.phase, endsAt: this.endsAt, liveAt: this.liveAt, round: this.round, score: { ...this.score },
       alive: n.alive, players: n.players, bomb: this.bomb.state(), act: this.bomb.actState(), win: this.win,
-      matchWinner: this.matchWinner, solo: this.solo,
+      matchWinner: this.matchWinner, solo: this.solo, toWin: this.toWin,
     };
   }
 
@@ -177,13 +179,14 @@ export class Defusal {
     this.streak = { T: 0, CT: 0 };
     this.round = 0;
     this.matchWinner = null;
+    this.toWin = this.room.settings.roundsToWin;
     for (const p of this.room.players.values()) this.resetEconomy(p);
     this.startRound(now);
   }
 
   private startRound(now: number): void {
     this.round++;
-    if (this.round === DEFUSAL.halfRounds + 1) this.halftime();
+    if (this.round === this.toWin) this.halftime(); // after toWin − 1 rounds played
     this.setPhase('freeze', now + DEFUSAL.freezeMs, 0); // before respawns: they read the phase
     this.bomb.reset();
     this.win = null;
@@ -192,7 +195,7 @@ export class Defusal {
       if (!p.alive) { p.primary = null; p.kit = false; p.flashes = 0; } // dead last round: pistol + knife
       this.sendLoadout(p); // before the spawn message, so the client equips the right weapon
     }
-    for (const p of players) this.room.respawn(p);
+    for (const p of players) this.room.respawn(p, true); // strict team spawns
     const ts = players.filter((p) => sideOf(p.team) === 'T');
     if (ts.length) {
       const carrier = ts[Math.floor(Math.random() * ts.length)];
@@ -203,7 +206,7 @@ export class Defusal {
     this.had = { T: n.players.T > 0, CT: n.players.CT > 0 };
   }
 
-  /** After round 6: everyone swaps sides, scores follow the players, economy resets. */
+  /** After toWin − 1 rounds (6 in FT7): everyone swaps sides, scores follow the players, economy resets. */
   private halftime(): void {
     for (const p of this.room.players.values()) {
       p.team = p.team === 'red' ? 'blue' : 'red';
@@ -224,7 +227,7 @@ export class Defusal {
       this.addMoney(p, sideOf(p.team) === side ? DEFUSAL.winReward : lossReward(this.streak[loser]));
       this.sendLoadout(p);
     }
-    if (this.score[side] >= DEFUSAL.winRounds) this.matchWinner = side;
+    if (this.score[side] >= this.toWin) this.matchWinner = side;
     this.win = { side, reason };
     this.setPhase('end', now + DEFUSAL.endMs);
   }

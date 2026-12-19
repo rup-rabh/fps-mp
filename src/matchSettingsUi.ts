@@ -1,6 +1,6 @@
 /**
  * ESC-menu "Match Settings": preset (CS:GO / Valorant), recoil, spatial sounds,
- * auto-reload and gravity. Offline the menu owns the rules; online only the host
+ * auto-reload, gravity and the Defusal match length (first to 5 / 7 / 13). Offline the menu owns the rules; online only the host
  * may change them (everyone else sees them read-only) and the server echoes the result.
  */
 import type { RoomSettings } from './presets';
@@ -18,6 +18,7 @@ export class MatchSettingsPanel {
   private readonly buttons = [
     ['msCsgo', { preset: 'csgo' }], ['msValo', { preset: 'valorant' }],
     ['msGravN', { gravity: 'normal' }], ['msGravL', { gravity: 'low' }],
+    ['msFt5', { roundsToWin: 5 }], ['msFt7', { roundsToWin: 7 }], ['msFt13', { roundsToWin: 13 }],
   ] as const;
   private readonly checks = [['msRecoil', 'recoil'], ['msSounds', 'sounds'], ['msAuto', 'autoReload']] as const;
 

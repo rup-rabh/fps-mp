@@ -2,9 +2,9 @@
  * One instance per room code (in memory). Holds authoritative HP, scores,
  * teams and respawns for FFA / TDM, and hosts the Bomb Defusal round loop
  * (defusal.ts) when that mode is selected. Gameplay message handlers live in
- * actions.ts; hit validation in combat.ts.
+ * actions.ts; hit validation in combat.ts; spawn choice in spawns.ts; chat in chat.ts.
  */
-import type { MapData, SpawnPoint } from '../src/mapData';
+import type { MapData } from '../src/mapData';
 import { DEFAULT_MAP, getMap, isMapId } from '../src/maps';
 import { WEAPONS } from '../src/weaponDefs';
 import { MAX_SLOTS, SnapshotEncoder, decodeMove } from '../src/binaryProtocol';
@@ -13,7 +13,9 @@ import {
   MATCH_MODES, MAX_HP, MAX_PLAYERS, RESPAWN_MS, SNAPSHOT_HZ, decode, encode, sanitizeName,
   type ClientMsg, type MatchMode, type RosterEntry, type ServerMsg, type Team,
 } from '../src/protocol';
-import { FlashQueue, chooseSpawn, type Player, type RoomCtx } from './combat';
+import { FlashQueue, type Player, type RoomCtx } from './combat';
+import { pickSpawn } from './spawns';
+import { onChat } from './chat';
 import { onMove, onShot, onState, onThrow } from './actions';
 import { LagRing } from './lagComp';
 import { anchorAt, newGuardState } from './guards';
@@ -90,6 +92,7 @@ export class GameRoom implements RoomCtx {
         if (host) this.defusal?.setSolo(m.on === true);
         return;
       case 'settings': return this.changeSettings(p, host, m.s);
+      case 'chat': return onChat(this, p, m);
       case 'buy':
         if (BUY_ORDER.includes(m.item)) this.defusal?.buy(p, m.item);
         return;
@@ -149,12 +152,13 @@ export class GameRoom implements RoomCtx {
     this.defusal?.onDeath(p);
   }
 
-  respawn(p: Player): void {
+  /** `fixed`: match / round start → strict team spawns. Otherwise the safest spot (spawns.ts). */
+  respawn(p: Player, fixed = false): void {
     p.alive = true;
     p.hp = MAX_HP;
     p.life++;
     if (!this.defusal || this.defusal.warmup) p.flashes = WEAPONS.flash.magSize; // Defusal: bought, not free
-    this.placeAtSpawn(p);
+    this.placeAtSpawn(p, fixed);
     this.snaps.forceKeyframe();
     this.broadcast({ t: 'spawn', id: p.id, spawn: { p: p.p, yaw: p.yaw, life: p.life }, hp: p.hp });
   }
@@ -177,7 +181,7 @@ export class GameRoom implements RoomCtx {
     const p: Player = {
       conn, id: conn.id, name: sanitizeName(rawName), team, hp: MAX_HP, alive: true, life: 1,
       kills: existing?.kills ?? 0, deaths: existing?.deaths ?? 0, ping: 0,
-      p: [0, 0, 0], yaw: 0, pitch: 0, c: false, w: 'rifle', scoped: false, moving: false, respawnAt: 0, lastThrow: 0,
+      p: [0, 0, 0], yaw: 0, pitch: 0, c: false, w: 'rifle', scoped: false, moving: false, respawnAt: 0, lastThrow: 0, lastChat: -Infinity,
       slot: existing?.slot ?? this.freeSlot(), lag: new LagRing(), guard: newGuardState(), interp: 150,
       flashes: WEAPONS.flash.magSize, money: DEFUSAL.startMoney, primary: null, kit: false, stateAt: 0,
     };
@@ -216,8 +220,10 @@ export class GameRoom implements RoomCtx {
   private changeSettings(p: Player, host: boolean, patch: unknown): void {
     const next = sanitizeSettings(patch, this.settings);
     if (!host || sameSettings(next, this.settings)) return this.send(p, { t: 'room_settings', s: this.settings });
+    const restart = this.mode === 'defusal' && next.roundsToWin !== this.settings.roundsToWin;
     this.settings = next;
     this.broadcast({ t: 'room_settings', s: next });
+    if (restart) this.resetMatch(); // a new match length starts a fresh match (scores 0–0)
   }
 
   private setMode(mode: MatchMode): void {
@@ -237,22 +243,17 @@ export class GameRoom implements RoomCtx {
     this.defusal = this.mode === 'defusal' ? new Defusal(this) : null;
     if (solo) this.defusal?.setSolo(true);
     this.broadcastRoster(); // carries the map id: clients load the map before the respawns below
-    for (const p of this.players.values()) this.respawn(p);
+    for (const p of this.players.values()) this.respawn(p, true);
     if (this.defusal) for (const p of this.players.values()) this.defusal.sendLoadout(p);
   }
 
-  /** FFA: farthest from enemies. TDM / Defusal: own side, never on top of a teammate. */
-  private placeAtSpawn(p: Player): void {
-    const team = this.mode !== 'ffa';
-    const pool: SpawnPoint[] = team ? (p.team === 'red' ? this.map.tSpawns : this.map.ctSpawns) : this.map.ffaSpawns;
+  private placeAtSpawn(p: Player, fixed = false): void {
     const others = [...this.players.values()].filter((o) => o !== p && o.alive);
-    const enemies = others.filter((o) => this.mode === 'ffa' || o.team !== p.team).map((o) => o.p);
-    let best = chooseSpawn(pool, enemies);
-    if (team) {
-      const mates = others.filter((o) => o.team === p.team);
-      const free = pool.filter((s) => mates.every((o) => Math.hypot(s.pos[0] - o.p[0], s.pos[2] - o.p[2]) > 1.5));
-      if (free.length) best = free[Math.floor(Math.random() * free.length)];
-    }
+    const ffa = this.mode === 'ffa';
+    const best = pickSpawn({
+      map: this.map, mode: this.mode, team: p.team, fixed,
+      enemies: others.filter((o) => ffa || o.team !== p.team), mates: ffa ? [] : others.filter((o) => o.team === p.team),
+    });
     p.p = [...best.pos];
     p.yaw = best.yaw;
     p.stateAt = this.now();

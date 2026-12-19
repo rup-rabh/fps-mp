@@ -3,7 +3,7 @@
  * hit validation (lagComp.ts rewinds the target), knife/gun damage, spawn choice
  * and server-timed flashbangs. Fire-rate / movement guards live in guards.ts.
  */
-import type { MapBox, MapData, SpawnPoint, Vec3 } from '../src/mapData';
+import type { MapBox, MapData, Vec3 } from '../src/mapData';
 import { castRay, rayBox, type HitPart } from '../src/hitscan';
 import { hitboxesFor } from '../src/hitboxes';
 import { FLASH, simulateGrenade } from '../src/flashbang';
@@ -43,6 +43,7 @@ export interface Player {
   interp: number; // the client's total remote render delay (ms), for the rewind
   respawnAt: number;
   lastThrow: number;
+  lastChat: number; // chat rate limit (server ms)
   flashes: number; // flashbangs left this life
   money: number; // Defusal economy
   primary: Primary; // Defusal: bought rifle / AWP (kept while you survive)
@@ -62,7 +63,7 @@ export interface RoomCtx {
   broadcast(m: ServerMsg): void;
   send(p: Player, m: ServerMsg): void;
   kill(victim: Player): void;
-  respawn(p: Player): void;
+  respawn(p: Player, fixed?: boolean): void;
   rosterChanged(): void;
 }
 
@@ -101,18 +102,6 @@ export function shotEnd(o: Vec3, d: Vec3, range: number, hitT: number | null, bo
 }
 
 /** Spawn point that maximizes distance to the nearest living enemy. */
-export function chooseSpawn(pool: readonly SpawnPoint[], enemies: readonly Vec3[]): SpawnPoint {
-  let best = pool[Math.floor(Math.random() * pool.length)];
-  let bestScore = -1;
-  if (!enemies.length) return best;
-  for (const s of pool) {
-    let near = Infinity;
-    for (const e of enemies) near = Math.min(near, Math.hypot(s.pos[0] - e[0], s.pos[2] - e[2]));
-    if (near > bestScore) { bestScore = near; best = s; }
-  }
-  return best;
-}
-
 interface PendingFlash { id: string; at: number; p: Vec3 }
 
 /** Server-timed flashbangs: the landing spot is simulated at throw time (deterministic). */

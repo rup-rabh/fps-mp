@@ -1,6 +1,7 @@
 /** Offline Practice: the single-player bot arena (pauses on ESC). All weapons work on bots. */
 import type { Vec3 } from './mapData';
 import { BotManager } from './bots';
+import type { RadarInfo } from './radar';
 import type { Game, GameMode } from './game';
 import type { HitTarget, RayHit } from './hitscan';
 import type { ShotFired } from './weapons';
@@ -22,6 +23,12 @@ export class OfflineMode implements GameMode {
     this.bots = new BotManager(game.scene, game.map.botSpawns);
     game.respawn(game.map.playerSpawns[0]);
     game.hud.stats(0, 0, 0, 0);
+  }
+
+  /** Bots are always enemies; they never fire, so the radar shows them only in line of sight. */
+  radar(): RadarInfo {
+    const blips = this.bots.bots.filter((b) => b.alive).map((b) => ({ id: b.id, p: b.pos, mate: false, shotAt: -Infinity }));
+    return { blips, bomb: null, side: null, team: null };
   }
 
   hitTargets(): HitTarget[] {

@@ -174,7 +174,7 @@ export class DefusalClient {
     if (!r) return;
 
     const left = (planted ? r.bomb.at! : r.endsAt) - now;
-    const half = r.round === DEFUSAL.halfRounds + 1 && r.phase === 'freeze';
+    const half = r.round === r.toWin && r.phase === 'freeze';
     const label = r.phase === 'warmup' ? 'WARMUP' : r.phase === 'matchEnd' ? 'MATCH OVER'
       : `ROUND ${r.round}${half ? ' · SIDES SWAPPED' : r.phase === 'freeze' ? ' · BUY TIME' : ''}${r.solo ? ' · SOLO TEST' : ''}`;
     this.hud.setTop({

@@ -90,7 +90,7 @@ check('idle_room_costs_almost_nothing', tickBytes < 100 * json.length * 0.06, { 
 const mkPlayer = (id: string, p: Vec3): Player => ({
   conn: { id, send() {}, close() {} }, id, name: id, team: 'red', hp: 100, alive: true, life: 1, kills: 0, deaths: 0, ping: 0,
   p, yaw: 0, pitch: 0, c: false, w: 'rifle', scoped: false, moving: false, slot: 0, lag: new LagRing(), guard: newGuardState(),
-  interp: 0, respawnAt: 0, lastThrow: 0, flashes: 0, money: 0, primary: null, kit: false, stateAt: 0,
+  interp: 0, respawnAt: 0, lastThrow: 0, lastChat: 0, flashes: 0, money: 0, primary: null, kit: false, stateAt: 0,
 });
 const shooter = mkPlayer('s', [0, 0, 0]);
 const target = mkPlayer('t', [0, 0, -20]);

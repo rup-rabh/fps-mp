@@ -12,6 +12,8 @@ import { Lobby, copyInvite, setRoomUrl } from './lobby';
 import { MAP_IDS, getMap, isMapId } from './maps';
 import { DEFAULT_SETTINGS, sanitizeSettings, type RoomSettings } from './presets';
 import { MatchSettingsPanel } from './matchSettingsUi';
+import { ChatUi } from './chat';
+import { Radar, type RadarInfo } from './radar';
 
 // ---------- Renderer (integrated-GPU friendly) ----------
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false });
@@ -41,6 +43,24 @@ const matchPanel = new MatchSettingsPanel({
   },
 });
 
+// Chat: Y = all, U = team (all in FFA / offline). Offline messages only echo locally.
+const chat = new ChatUi($('hud'), {
+  input: game.input,
+  canOpen: () => !!game.mode && game.input.locked,
+  teamAvailable: () => !!online && online.matchMode !== 'ffa',
+  send: (text, team) => (online ? online.sendChat(text, team) : chat.add({ name: 'You', text })),
+});
+
+// Radar: its own rAF (one blit + a few dots), shown only while playing (not in the lobby / ESC menu).
+const radar = new Radar($('hud'));
+const radarLoop = (t: number) => {
+  const mode = game.mode as (typeof game.mode & { radar?(): RadarInfo }) | null;
+  radar.setVisible(!!mode && game.input.locked);
+  if (mode) radar.frame(t, game.player.pos, game.player.yaw, game.map, mode.radar?.() ?? null);
+  requestAnimationFrame(radarLoop);
+};
+requestAnimationFrame(radarLoop);
+
 const lobby = new Lobby({
   offline() {
     lobby.hide();
@@ -57,6 +77,7 @@ const lobby = new Lobby({
     const mode = new OnlineMode(game, code, name);
     mode.onRoomChange = refreshMenu;
     mode.onFatal = (msg) => leaveToLobby(msg);
+    mode.onChat = (m) => chat.add({ ...m, color: mode.matchMode !== 'ffa' ? mode.roster.find((r) => r.id === m.id)?.team : null });
     online = mode;
     game.start(mode);
     setHudVisible(true);
@@ -73,6 +94,7 @@ function leaveToLobby(error: string | null = null): void {
   setHudVisible(false);
   game.stop();
   online = null;
+  chat.clear();
   setRoomUrl(null);
   if (document.pointerLockElement) document.exitPointerLock();
   game.hud.showMenu(false);
@@ -83,6 +105,10 @@ function leaveToLobby(error: string | null = null): void {
 // Pointer unlock shows the menu. Offline the sim pauses; online it keeps running
 // and the socket stays connected (see Game.frame / GameMode.pausesOnMenu).
 game.input.onLockChange = (locked) => {
+  if (!locked && game.mode && chat.swallowUnlock()) { // Esc in the chat box: cancel, no pause menu
+    chat.add({ name: '', text: 'Chat closed. Click to resume.', system: true });
+    return;
+  }
   if (game.mode) game.hud.showMenu(!locked && !game.mode.menuSuppressed); // buy menu owns the cursor
 };
 $('play').addEventListener('click', () => game.lockPointer());
