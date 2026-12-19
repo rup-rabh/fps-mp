@@ -199,10 +199,10 @@ check('odc_flashbangs_never_escape', escapes === 0, { escapes, throws });
 
 // ---------- 5. Host map switch on a real room ----------
 let clock = 5_000_000;
-const room = new GameRoom('MAPS', () => {}, { now: () => clock, autoTick: false });
-type C = { id: string; msgs: ServerMsg[]; send(d: string): void; close(): void };
+const room = new GameRoom('MAPS', () => {}, { now: () => clock, autoTick: false, trustMoves: true });
+type C = { id: string; msgs: ServerMsg[]; send(d: string | ArrayBuffer): void; close(): void };
 const join = (name: string): C => {
-  const c: C = { id: name, msgs: [], send: (d) => c.msgs.push(JSON.parse(d)), close() {} };
+  const c: C = { id: name, msgs: [], send: (d: string | ArrayBuffer) => { if (typeof d === 'string') c.msgs.push(JSON.parse(d)); }, close() {} };
   room.onConnect(c);
   room.onMessage(c, JSON.stringify({ t: 'join', name }));
   return c;

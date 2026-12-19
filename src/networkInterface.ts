@@ -24,7 +24,13 @@ export interface NetworkInterface {
   connect(room: string, name: string): void;
   disconnect(): void;
   send(msg: ClientMsg): void;
+  /** Binary hot path (13-byte moves). */
+  sendBinary(buf: ArrayBuffer): void;
   onMessage(cb: (m: ServerMsg) => void): () => void;
+  /** Binary frames (snapshots), with the local arrival time stamped before any parsing. */
+  onBinary(cb: (buf: ArrayBuffer, arrival: number) => void): () => void;
+  /** Total remote render delay, reported with pings (server-side lag compensation). */
+  interpMs: number;
   onStatus(cb: (s: NetStatus) => void): () => void;
 }
 
@@ -32,12 +38,25 @@ abstract class NetworkBase implements NetworkInterface {
   status: NetStatus = 'idle';
   rtt = 0;
   readonly stats = { sent: 0, received: 0 };
+  interpMs = 0;
   private msgCbs = new Set<(m: ServerMsg) => void>();
+  private binCbs = new Set<(buf: ArrayBuffer, arrival: number) => void>();
   private statusCbs = new Set<(s: NetStatus) => void>();
 
   abstract connect(room: string, name: string): void;
   abstract disconnect(): void;
   abstract send(msg: ClientMsg): void;
+  abstract sendBinary(buf: ArrayBuffer): void;
+
+  onBinary(cb: (buf: ArrayBuffer, arrival: number) => void): () => void {
+    this.binCbs.add(cb);
+    return () => this.binCbs.delete(cb);
+  }
+
+  protected dispatchBinary(buf: ArrayBuffer, arrival: number): void {
+    this.stats.received++;
+    for (const cb of this.binCbs) cb(buf, arrival);
+  }
 
   onMessage(cb: (m: ServerMsg) => void): () => void {
     this.msgCbs.add(cb);
@@ -65,6 +84,7 @@ export class OfflineNetwork extends NetworkBase {
   connect(): void { this.setStatus('open'); }
   disconnect(): void { this.setStatus('closed'); }
   send(): void { /* offline: nothing leaves the machine */ }
+  sendBinary(): void { /* offline */ }
 }
 
 /** URL of a room socket on the same origin as the page (Vite proxies /ws in dev). */
@@ -116,6 +136,12 @@ export class RoomNetwork extends NetworkBase {
     if (this.status === 'open') this.sendRaw(msg);
   }
 
+  sendBinary(buf: ArrayBuffer): void {
+    if (this.status !== 'open' || this.socket?.readyState !== WebSocket.OPEN) return;
+    this.socket.send(buf);
+    this.stats.sent++;
+  }
+
   /**
    * One connection attempt. Render free instances sleep: their proxy may hold the
    * handshake for 30–50 s or refuse it while booting. Either way, once we've been
@@ -125,6 +151,7 @@ export class RoomNetwork extends NetworkBase {
   private open(): void {
     this.setStatus(this.downFor() >= SLOW_CONNECT_MS ? 'waking' : 'connecting');
     const socket = new WebSocket(roomSocketUrl(this.room, this.clientId));
+    socket.binaryType = 'arraybuffer'; // snapshots arrive as ArrayBuffer, no Blob round trip
     this.socket = socket;
     this.armSlowTimer();
     const stall = setTimeout(() => { if (this.socket === socket && this.status !== 'open') socket.close(); }, HANDSHAKE_TIMEOUT_MS);
@@ -138,6 +165,7 @@ export class RoomNetwork extends NetworkBase {
     };
     socket.onmessage = (ev: MessageEvent) => {
       const receivedAt = performance.now(); // stamp first, before any parsing / game work
+      if (ev.data instanceof ArrayBuffer) return this.dispatchBinary(ev.data, receivedAt);
       const m = decode<ServerMsg>(ev.data);
       if (!m) return;
       if (m.t === 'pong') this.addRttSample(receivedAt - m.ts);
@@ -182,7 +210,7 @@ export class RoomNetwork extends NetworkBase {
   }
 
   private ping(): void {
-    this.send({ t: 'ping', ts: performance.now(), rtt: Math.round(this.rtt) });
+    this.send({ t: 'ping', ts: performance.now(), rtt: Math.round(this.rtt), interp: Math.round(this.interpMs) || undefined });
   }
 
   private sendRaw(msg: ClientMsg): void {

@@ -90,6 +90,14 @@ export class PlayerController {
     this.eyeHeight = this.prevEyeHeight = C.standEye;
   }
 
+  /** Server position fix (speed guard): move there, keep view and loadout. */
+  teleport(p: Vec3): void {
+    for (let i = 0; i < 3; i++) {
+      this.pos[i] = this.prevPos[i] = p[i];
+      this.vel[i] = 0;
+    }
+  }
+
   /** Took a hit under tagging rules: slowed for TAGGING.duration. */
   tag(): void {
     this.tagTime = TAGGING.duration;

@@ -194,10 +194,10 @@ function ticksToStop(rules: RoomSettings, input: MoveInput) {
 // ---------- server: host-only room_settings ----------
 {
   const clock = 1_000_000;
-  const room = new GameRoom('PRST', () => {}, { now: () => clock, autoTick: false });
-  type C = { id: string; msgs: ServerMsg[]; send(d: string): void; close(): void };
+  const room = new GameRoom('PRST', () => {}, { now: () => clock, autoTick: false, trustMoves: true });
+  type C = { id: string; msgs: ServerMsg[]; send(d: string | ArrayBuffer): void; close(): void };
   const conn = (name: string): C => {
-    const c: C = { id: name.toLowerCase(), msgs: [], send: (d) => c.msgs.push(JSON.parse(d)), close() {} };
+    const c: C = { id: name.toLowerCase(), msgs: [], send: (d: string | ArrayBuffer) => { if (typeof d === 'string') c.msgs.push(JSON.parse(d)); }, close() {} };
     room.onConnect(c);
     room.onMessage(c, JSON.stringify({ t: 'join', name }));
     return c;
@@ -227,7 +227,7 @@ function ticksToStop(rules: RoomSettings, input: MoveInput) {
     st(guest, spot);
     st(host, [spot[0], spot[1], spot[2] - 1.4]);
     const d: Vec3 = [0, 0.9 - 1.65, 1.4], l = Math.hypot(...d);
-    P(host).lastShot = 0;
+    P(host).guard.nextShotAt = -Infinity;
     send(host, { t: 'shot', o: [spot[0], spot[1] + 1.65, spot[2] - 1.4], d: d.map((v) => v / l), w: 'knife', hit: { id: guest.id, part: 'body' } });
     return (guest.msgs.filter((m) => m.t === 'hit') as Extract<ServerMsg, { t: 'hit' }>[]).at(-1);
   };

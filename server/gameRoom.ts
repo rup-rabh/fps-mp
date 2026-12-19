@@ -7,22 +7,27 @@
 import type { MapData, SpawnPoint } from '../src/mapData';
 import { DEFAULT_MAP, getMap, isMapId } from '../src/maps';
 import { WEAPONS } from '../src/weaponDefs';
+import { MAX_SLOTS, SnapshotEncoder, decodeMove } from '../src/binaryProtocol';
 import { BUY_ORDER, DEFUSAL } from '../src/defusalRules';
 import {
   MATCH_MODES, MAX_HP, MAX_PLAYERS, RESPAWN_MS, SNAPSHOT_HZ, decode, encode, sanitizeName,
-  type ClientMsg, type MatchMode, type RosterEntry, type ServerMsg, type SnapPlayer, type Team,
+  type ClientMsg, type MatchMode, type RosterEntry, type ServerMsg, type Team,
 } from '../src/protocol';
 import { FlashQueue, chooseSpawn, type Player, type RoomCtx } from './combat';
-import { onShot, onState, onThrow } from './actions';
+import { onMove, onShot, onState, onThrow } from './actions';
+import { LagRing } from './lagComp';
+import { anchorAt, newGuardState } from './guards';
+import { buildSnapshot } from './snapshots';
 import { Defusal } from './defusal';
 import { DEFAULT_SETTINGS, sameSettings, sanitizeSettings, type RoomSettings } from '../src/presets';
 
 /** Transport-agnostic socket handle (the Node `ws` server adapts to this). */
-export interface Connection { readonly id: string; send(data: string): void; close(code: number, reason: string): void }
+export interface Connection { readonly id: string; send(data: string | ArrayBuffer): void; close(code: number, reason: string): void }
 
 export interface RoomOptions {
   now?: () => number; // injectable clock (tests run whole rounds instantly)
   autoTick?: boolean; // false: the caller drives tick() (tests)
+  trustMoves?: boolean; // tests that teleport players: skip the movement speed guard
 }
 
 export class GameRoom implements RoomCtx {
@@ -38,12 +43,17 @@ export class GameRoom implements RoomCtx {
   private readonly conns = new Set<Connection>();
   private readonly flashes = new FlashQueue();
   readonly now: () => number;
+  readonly epoch: number; // snapshot times are ms since this
+  readonly trustMoves: boolean;
   private readonly autoTick: boolean;
+  private readonly snaps = new SnapshotEncoder();
 
   /** `onEmpty` fires once the last socket closes; the owner then drops the room. */
   constructor(readonly code: string, private readonly onEmpty: (room: GameRoom) => void, opts: RoomOptions = {}) {
     this.now = opts.now ?? Date.now;
+    this.epoch = this.now();
     this.autoTick = opts.autoTick ?? true;
+    this.trustMoves = opts.trustMoves ?? false;
   }
 
   get connectionCount(): number { return this.conns.size; }
@@ -65,6 +75,7 @@ export class GameRoom implements RoomCtx {
       case 'throw': return onThrow(this, this.flashes, p, m);
       case 'ping':
         if (typeof m.rtt === 'number') p.ping = Math.max(0, Math.min(9999, Math.round(m.rtt)));
+        if (typeof m.interp === 'number') p.interp = Math.max(0, Math.min(400, m.interp));
         return this.send(p, { t: 'pong', ts: m.ts });
       case 'mode':
         if (host && MATCH_MODES.includes(m.mode) && m.mode !== this.mode) this.setMode(m.mode);
@@ -93,6 +104,13 @@ export class GameRoom implements RoomCtx {
         p.team = p.team === 'red' ? 'blue' : 'red';
         return this.broadcastRoster();
     }
+  }
+
+  /** Binary frame: the 20 Hz move (0x01). Anything else is ignored. */
+  onBinary(conn: Connection, data: ArrayBuffer | Uint8Array): void {
+    const p = this.players.get(conn.id);
+    const m = p && p.conn === conn ? decodeMove(data) : null;
+    if (p && m) onMove(this, p, m);
   }
 
   onClose(conn: Connection): void {
@@ -136,8 +154,8 @@ export class GameRoom implements RoomCtx {
     p.hp = MAX_HP;
     p.life++;
     if (!this.defusal || this.defusal.warmup) p.flashes = WEAPONS.flash.magSize; // Defusal: bought, not free
-    p.history = [];
     this.placeAtSpawn(p);
+    this.snaps.forceKeyframe();
     this.broadcast({ t: 'spawn', id: p.id, spawn: { p: p.p, yaw: p.yaw, life: p.life }, hp: p.hp });
   }
 
@@ -159,7 +177,8 @@ export class GameRoom implements RoomCtx {
     const p: Player = {
       conn, id: conn.id, name: sanitizeName(rawName), team, hp: MAX_HP, alive: true, life: 1,
       kills: existing?.kills ?? 0, deaths: existing?.deaths ?? 0, ping: 0,
-      p: [0, 0, 0], yaw: 0, pitch: 0, c: false, w: 'rifle', history: [], respawnAt: 0, lastShot: 0, lastThrow: 0,
+      p: [0, 0, 0], yaw: 0, pitch: 0, c: false, w: 'rifle', scoped: false, moving: false, respawnAt: 0, lastThrow: 0,
+      slot: existing?.slot ?? this.freeSlot(), lag: new LagRing(), guard: newGuardState(), interp: 150,
       flashes: WEAPONS.flash.magSize, money: DEFUSAL.startMoney, primary: null, kit: false, stateAt: 0,
     };
     this.players.set(p.id, p);
@@ -168,13 +187,14 @@ export class GameRoom implements RoomCtx {
     this.defusal?.onJoin(p);
     this.send(p, {
       t: 'welcome', id: p.id, spawn: { p: p.p, yaw: p.yaw, life: p.life }, mode: this.mode, map: this.map.id,
-      hostId: this.hostId, roster: this.roster(), alive: p.alive ? 1 : 0,
+      hostId: this.hostId, roster: this.roster(), alive: p.alive ? 1 : 0, epoch: this.epoch,
     });
+    this.snaps.forceKeyframe(); // the newcomer gets everyone on the next tick
     this.send(p, { t: 'room_settings', s: this.settings });
     this.broadcastRoster();
     if (this.defusal) {
       this.defusal.sendLoadout(p);
-      this.send(p, { t: 'round', r: this.defusal.state() });
+      this.send(p, { t: 'round', r: this.defusal.stateFor(p) });
     }
     if (this.autoTick) this.timer ??= setInterval(() => this.tick(), 1000 / SNAPSHOT_HZ);
   }
@@ -236,17 +256,22 @@ export class GameRoom implements RoomCtx {
     p.p = [...best.pos];
     p.yaw = best.yaw;
     p.stateAt = this.now();
+    p.lag.reset(p.stateAt, p.p); // fresh path: no rewinding across a spawn
+    anchorAt(p.guard, p.p, p.stateAt); // speed guard restarts here (round reset / map change too)
+  }
+
+  private freeSlot(): number {
+    const used = new Set([...this.players.values()].map((o) => o.slot));
+    for (let i = 0; i < MAX_SLOTS; i++) if (!used.has(i)) return i;
+    return MAX_SLOTS - 1;
   }
 
   /** 20 Hz: respawns, snapshot, flashbang fuses, Defusal round loop. */
   tick(): void {
     const now = this.now();
-    const snap: SnapPlayer[] = [];
-    for (const p of this.players.values()) {
-      if (!p.alive && now >= p.respawnAt) this.respawn(p);
-      snap.push({ id: p.id, p: p.p, y: p.yaw, x: p.pitch, c: p.c ? 1 : 0, w: p.w, a: p.alive ? 1 : 0, t: p.stateAt || now });
-    }
-    this.broadcast({ t: 'snap', time: now, players: snap });
+    for (const p of this.players.values()) if (!p.alive && now >= p.respawnAt) this.respawn(p);
+    const frame = buildSnapshot(this.players.values(), now, this.epoch, this.snaps).buf; // binary, deltas only
+    for (const p of this.players.values()) p.conn.send(frame);
     for (const f of this.flashes.due(now)) this.broadcast({ t: 'flash', id: f.id, p: f.p });
     this.defusal?.tick(now);
     if (now - this.lastRoster > 2000) this.broadcastRoster(); // refresh pings
@@ -256,7 +281,7 @@ export class GameRoom implements RoomCtx {
 
   private roster(): RosterEntry[] {
     return [...this.players.values()].map((p) => ({
-      id: p.id, name: p.name, team: p.team, kills: p.kills, deaths: p.deaths, ping: p.ping,
+      id: p.id, name: p.name, team: p.team, kills: p.kills, deaths: p.deaths, ping: p.ping, slot: p.slot,
     }));
   }
 

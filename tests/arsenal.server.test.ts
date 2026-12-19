@@ -20,7 +20,8 @@ function client(room: string, name: string) {
     of: (t: string) => c.msgs.filter((m) => m.t === t),
   };
   ws.addEventListener('message', (e) => {
-    const m = JSON.parse(String(e.data));
+    if (typeof e.data !== 'string') return; // binary snapshots: not needed here
+    const m = JSON.parse(e.data);
     c.msgs.push({ ...m, at: Date.now() });
     if (m.t === 'welcome') { c.id = m.id; c.life = m.spawn.life; }
     if (m.t === 'spawn' && m.id === c.id) c.life = m.spawn.life;

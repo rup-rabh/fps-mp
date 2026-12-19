@@ -120,6 +120,7 @@ Rendering merges all boxes per material (Arena 4, Sandstone 5, Courtyard 4, Alle
 ```
 npm run test:math     # flash blind / grenade bounce / backstab / move speed (no server)
 npm run test:defusal  # full simulated Defusal match on a fake clock (no server)
+npm run test:netcode  # binary codec + size, delta/keyframes, 200 ms rewind cap, fire-rate + teleport guards, Defusal privacy, gzip/immutable HTTP
 npm run test:audio    # spatial mix: pan, distance gain + tone, wall occlusion, front/back; footstep strides; voice cap + cleanup
 npm run test:presets  # auto-reload, CS:GO spray / Valorant burst reset + ADS + decel, recoil off, low gravity, host-only room_settings
 npm run test:maps     # every map: spawns/zones clear, ODC / ODC 2 sight lines (incl. jumping), walk-in seats/bays, 1.3 m aisles, stairs, grenades, map switch; Courtyard / Alleyway: every stair walked, full reachability, no spawn sight lines incl. jumping, flashbangs off roofs
@@ -134,16 +135,28 @@ Browsers reserve Ctrl+W, so use C to crouch while holding W.
 
 ## Netcode
 - Local movement is 100% client-predicted (same fixed 60 Hz controller as offline).
-- Client sends its transform at 20 Hz (every 3rd simulation tick). The room broadcasts 20 Hz
-  snapshots stamped with each player's state arrival time; remote players render 120 ms in the
-  past, lerped between those samples, with up to 50 ms of coasting if a packet is late.
+- Hot path is binary (`src/binaryProtocol.ts`), everything else JSON. Client moves: 13 bytes at
+  20 Hz (cm positions, 10⁻⁴ rad angles, crouch/scoped/moving flags, weapon slot). Snapshots: 6-byte
+  header + 13 bytes per player, keyed by a 0–15 `slot` from the roster. Players whose quantized
+  state didn't change are left out (dead players are sent once); a full keyframe goes out every
+  20 ticks and on every join / respawn. A 10-player keyframe is ~136 B vs ~1.5 KB of JSON; an idle
+  room costs 6 B per tick.
+- The server resamples every player from a lag-comp ring at `now − 50 ms`, so samples are evenly
+  spaced. Clients render an adaptive `clamp(jitter×2 + 25, 50, 140)` ms behind that (`netClock.ts`),
+  lerped, with up to 50 ms of coasting if a packet is late.
 - Rooms live in memory (`Map<code, GameRoom>`); when the last socket leaves, the room's timers
   are cleared and it is deleted. Dead sockets are dropped by a 30 s ws ping heartbeat.
 - Ping = min of the last 5 ping/pong round trips (sent every 2 s from a timer, stamped in the
   socket handler), so frame hitches on slow laptops don't inflate it.
 - Shots: the client ray-casts against what it sees and reports `{origin, dir, target, part}`.
-  The server checks fire rate, origin vs last known eye position, world occlusion, and re-casts
-  against the target's last 600 ms of positions (hitboxes inflated 0.25 m) before applying damage.
+  The server checks fire rate (≥ 0.88 × the weapon cooldown, `server/guards.ts`), origin vs last
+  known eye position and world occlusion. It then rewinds the target to what the shooter saw:
+  `now − clamp(rtt/2 + interp, 0, 200 ms)` (`server/lagComp.ts`, hitboxes inflated 0.25 m).
+- Movement guard: a move further than `6.4 m/s × 1.3 × dt + 0.6 m` is refused and the client
+  is snapped back (`pos`). Spawns, round resets and map changes get 1 s of trust.
+- Defusal privacy: loadouts and cash go only to their owner; CTs are never told who carries the C4.
+- HTTP: `.js/.css/.html/.svg` are pre-gzipped in memory at startup (`server/static.ts`);
+  `/assets/*` is `immutable` for a year, `index.html` is `no-cache`. Sockets use TCP_NODELAY.
 - Server owns HP, kills/deaths, teams, 3 s respawns (furthest spawn from enemies), host + mode.
 - Online, Esc only unlocks the pointer: the simulation and socket keep running. Offline practice pauses.
 

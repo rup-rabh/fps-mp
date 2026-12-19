@@ -1,23 +1,23 @@
 /**
  * Server-side combat rules (pure, no sockets): player record, lag-compensated
- * hit validation, knife/gun damage, spawn choice and server-timed flashbangs.
+ * hit validation (lagComp.ts rewinds the target), knife/gun damage, spawn choice
+ * and server-timed flashbangs. Fire-rate / movement guards live in guards.ts.
  */
 import type { MapBox, MapData, SpawnPoint, Vec3 } from '../src/mapData';
 import { castRay, rayBox, type HitPart } from '../src/hitscan';
 import { hitboxesFor } from '../src/hitboxes';
 import { FLASH, simulateGrenade } from '../src/flashbang';
-import { KNIFE, hitDamage, isBackstab, meleeInterval, type WeaponDef, type WeaponId } from '../src/weaponDefs';
+import { KNIFE, hitDamage, isBackstab, type WeaponDef, type WeaponId } from '../src/weaponDefs';
 import type { MatchMode, ServerMsg, Team } from '../src/protocol';
 import type { Primary } from '../src/defusalRules';
 import type { Defusal } from './defusal';
 import type { RoomSettings } from '../src/presets';
 import type { Connection } from './gameRoom';
+import type { LagRing } from './lagComp';
+import type { GuardState } from './guards';
 
-export const HISTORY_MS = 600; // how far back a shot may be validated (≈ RTT + interp delay)
 const HIT_TOLERANCE = 0.25; // hitbox inflation (m) for interpolation / timing error
 const KNIFE_REACH_SLACK = 0.6; // extra melee reach for movement during the RTT
-
-export interface Sample { t: number; p: Vec3; c: boolean }
 
 export interface Player {
   conn: Connection;
@@ -35,9 +35,13 @@ export interface Player {
   pitch: number;
   c: boolean;
   w: WeaponId;
-  history: Sample[];
+  scoped: boolean; // from the move flags (relayed in snapshots)
+  moving: boolean;
+  slot: number; // 0..15 in binary snapshots
+  lag: LagRing; // recent positions for hitbox rewind + snapshot resampling
+  guard: GuardState; // fire-rate + movement checks
+  interp: number; // the client's total remote render delay (ms), for the rewind
   respawnAt: number;
-  lastShot: number;
   lastThrow: number;
   flashes: number; // flashbangs left this life
   money: number; // Defusal economy
@@ -53,6 +57,7 @@ export interface RoomCtx {
   readonly map: MapData; // the room's active map: collision, hitscan, grenades, spawns, zones
   readonly defusal: Defusal | null;
   readonly settings: RoomSettings; // preset / recoil / sounds / gravity / auto-reload
+  readonly trustMoves?: boolean; // tests only: skip the movement speed guard
   now(): number;
   broadcast(m: ServerMsg): void;
   send(p: Player, m: ServerMsg): void;
@@ -61,34 +66,27 @@ export interface RoomCtx {
   rosterChanged(): void;
 }
 
-/** Minimum ms between two shots / swings (half the real interval: allows network clumping). */
-export function minShotGap(def: WeaponDef, heavy: boolean): number {
-  return (def.kind === 'melee' ? meleeInterval(heavy) : def.fireInterval) * 1000 * 0.5;
-}
-
 export interface Resolved { part: HitPart; dmg: number; backstab: boolean; t: number }
 
 /**
- * Re-cast a reported hit against the target's recent positions (+ world occlusion).
- * Returns the confirmed part, damage and hit distance, or null when it doesn't hold up.
+ * Re-cast a reported hit against the target rewound to `rewindAt` (what the shooter saw),
+ * with world occlusion. Returns the confirmed part, damage and hit distance, or null.
  */
 export function resolveHit(
   s: Player, t: Player, o: Vec3, d: Vec3, def: WeaponDef, claimed: HitPart, heavy: boolean, boxes: readonly MapBox[],
+  rewindAt: number,
 ): Resolved | null {
   const melee = def.kind === 'melee';
   const range = melee ? KNIFE.range + KNIFE_REACH_SLACK : def.range;
   const wall = castRay(o, d, range, boxes, []);
   const maxT = wall ? wall.t : range;
-  const samples: Sample[] = t.history.length ? t.history : [{ t: Date.now(), p: t.p, c: t.c }];
+  const then = t.lag.at(rewindAt) ?? { p: t.p, c: t.c }; // a copy: live positions are never touched
   let best: { part: HitPart; t: number } | null = null;
-  for (const smp of samples) {
-    for (const hb of hitboxesFor(t.id, smp.p, smp.c, HIT_TOLERANCE)) {
-      const h = rayBox(o, d, hb.min, hb.max);
-      if (!h || h.t > maxT) continue;
-      if (hb.part === claimed) { best = { part: claimed, t: h.t }; break; }
-      best ??= { part: hb.part, t: h.t };
-    }
-    if (best?.part === claimed) break;
+  for (const hb of hitboxesFor(t.id, then.p, then.c, HIT_TOLERANCE)) {
+    const h = rayBox(o, d, hb.min, hb.max);
+    if (!h || h.t > maxT) continue;
+    if (hb.part === claimed) { best = { part: claimed, t: h.t }; break; }
+    best ??= { part: hb.part, t: h.t };
   }
   if (!best) return null;
   const backstab = melee && heavy && isBackstab(s.p, t.p, t.yaw);

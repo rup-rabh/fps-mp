@@ -1,32 +1,54 @@
 /**
- * Per-message gameplay handlers (state, shot, throw), shared by every mode.
- * Movement is client-authoritative but sanity-checked (and frozen during
- * Defusal FREEZE); shots are re-validated with lag compensation (combat.ts).
+ * Per-message gameplay handlers (move, shot, throw), shared by every mode.
+ * Movement is client-authoritative but speed-checked (guards.ts) and frozen during
+ * Defusal FREEZE; shots are rate-checked and re-validated against the target rewound
+ * to what the shooter saw (lagComp.ts, capped at 200 ms).
  */
 import type { Vec3 } from '../src/mapData';
-import { WEAPONS } from '../src/weaponDefs';
+import { SLOTS, WEAPONS, type WeaponId } from '../src/weaponDefs';
+import type { MoveFrame } from '../src/binaryProtocol';
+import { fireRateOk, moveOk, wantsFix } from './guards';
+import { rewindTime } from './lagComp';
 import { PLAYER_CFG } from '../src/playerController';
 import { encode, isVec3, type ClientMsg, type ServerMsg } from '../src/protocol';
 import { tagsOnHit } from '../src/presets';
-import { HISTORY_MS, minShotGap, resolveHit, shotEnd, type Player, type RoomCtx } from './combat';
+import { resolveHit, shotEnd, type Player, type RoomCtx } from './combat';
 import type { FlashQueue } from './combat';
 
 const MAX_ORIGIN_ERROR = 1.5; // shot origin vs last known eye position (m)
 
+/** Binary move (0x01). Only the low 5 bits of `life` travel: enough to drop pre-respawn stragglers. */
+export function onMove(ctx: RoomCtx, p: Player, m: MoveFrame): void {
+  if ((p.life & 31) !== m.life) return;
+  p.scoped = m.scoped;
+  p.moving = m.moving;
+  applyMove(ctx, p, m.p, m.yaw, m.pitch, m.crouch, SLOTS[m.weapon] ?? 'rifle');
+}
+
+/** JSON twin of the binary move (tests and tools). */
 export function onState(ctx: RoomCtx, p: Player, m: Extract<ClientMsg, { t: 'state' }>): void {
-  if (!p.alive || m.life !== p.life || !isVec3(m.p)) return;
+  if (m.life !== p.life || !isVec3(m.p)) return;
+  applyMove(ctx, p, m.p, Number(m.y) || 0, Number(m.x) || 0, m.c === 1, m.w in WEAPONS ? m.w : 'rifle');
+}
+
+function applyMove(ctx: RoomCtx, p: Player, pos: Vec3, yaw: number, pitch: number, crouch: boolean, w: WeaponId): void {
+  if (!p.alive) return;
   const { x: hx, z: hz } = ctx.map.halfExtents;
-  if (Math.abs(m.p[0]) > hx + 1 || Math.abs(m.p[2]) > hz + 1 || m.p[1] < -40 || m.p[1] > 20) return;
-  // FREEZE time: only the view may change; the server keeps you on your spawn.
-  if (!ctx.defusal?.frozen) p.p = m.p;
-  p.yaw = Number(m.y) || 0;
-  p.pitch = Number(m.x) || 0;
-  p.c = m.c === 1;
-  p.w = m.w in WEAPONS ? m.w : 'rifle';
+  if (Math.abs(pos[0]) > hx + 1 || Math.abs(pos[2]) > hz + 1 || pos[1] < -40 || pos[1] > 20) return;
   const now = ctx.now();
+  if (ctx.defusal?.frozen) {
+    p.guard.anchor.t = now; // FREEZE: only the view may change; the server keeps you on your spawn
+  } else if (ctx.trustMoves || moveOk(p.guard, pos, now)) {
+    p.p = [pos[0], pos[1], pos[2]];
+  } else if (wantsFix(p.guard, now)) {
+    ctx.send(p, { t: 'pos', p: p.p, life: p.life }); // too fast (teleport / speed hack): snap back
+  }
+  p.yaw = yaw;
+  p.pitch = pitch;
+  p.c = crouch;
+  p.w = w;
   p.stateAt = now;
-  p.history.push({ t: now, p: p.p, c: p.c });
-  while (p.history.length && p.history[0].t < now - HISTORY_MS) p.history.shift();
+  p.lag.record(now, p.p, p.c);
 }
 
 function originOk(s: Player, o: Vec3): boolean {
@@ -48,13 +70,12 @@ export function onShot(ctx: RoomCtx, s: Player, m: Extract<ClientMsg, { t: 'shot
   if (!d) return;
   const heavy = def.kind === 'melee' && m.h === 1;
   const now = ctx.now();
-  if (now - s.lastShot < minShotGap(def, heavy)) return;
-  s.lastShot = now;
-  if (!originOk(s, m.o)) return;
+  if (!originOk(s, m.o) || !fireRateOk(s.guard, def, heavy, now)) return; // rapid-fire is dropped
 
   const t = m.hit ? ctx.players.get(m.hit.id) : undefined;
   const valid = t && t.alive && t.id !== s.id && !(ctx.mode !== 'ffa' && t.team === s.team);
-  const res = valid ? resolveHit(s, t, m.o, d, def, m.hit!.part === 'head' ? 'head' : 'body', heavy, ctx.map.boxes) : null;
+  const rewindAt = rewindTime(now, s.ping, s.interp);
+  const res = valid ? resolveHit(s, t, m.o, d, def, m.hit!.part === 'head' ? 'head' : 'body', heavy, ctx.map.boxes, rewindAt) : null;
 
   const e = shotEnd(m.o, d, def.range, res?.t ?? null, ctx.map.boxes);
   const shot = encode({ t: 'shot', id: s.id, o: m.o, d, w: def.id, e, h: heavy ? 1 : undefined } satisfies ServerMsg);

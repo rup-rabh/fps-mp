@@ -121,8 +121,14 @@ export class Defusal {
     if (this.dirty || now - this.lastSent >= BROADCAST_EVERY_MS) {
       this.dirty = false;
       this.lastSent = now;
-      this.room.broadcast({ t: 'round', r: this.state() });
+      const r = this.state();
+      for (const p of this.room.players.values()) this.room.send(p, { t: 'round', r: this.stateFor(p, r) });
     }
+  }
+
+  /** What one player may see: CTs never learn who carries the bomb (enemy loadout stays private). */
+  stateFor(p: Player, r: RoundState = this.state()): RoundState {
+    return sideOf(p.team) === 'CT' && r.bomb.id ? { ...r, bomb: { ...r.bomb, id: undefined } } : r;
   }
 
   state(): RoundState {
@@ -256,7 +262,9 @@ export class Defusal {
 
   private c4(e: BombEvent): void {
     const m: ServerMsg = { t: 'c4', ev: e.ev, id: e.id, p: e.p };
-    this.room.broadcast(m);
+    if (e.ev !== 'picked' && e.ev !== 'dropped') return this.room.broadcast(m);
+    const anon: ServerMsg = { ...m, id: '' }; // who picked up / dropped the C4 is T-side knowledge
+    for (const p of this.room.players.values()) this.room.send(p, sideOf(p.team) === 'CT' ? anon : m);
   }
 
   private counts(): { players: Record<Side, number>; alive: Record<Side, number> } {

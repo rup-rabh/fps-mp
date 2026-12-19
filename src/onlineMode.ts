@@ -1,19 +1,22 @@
 /**
  * Online room mode. Local movement is fully client-predicted; we stream our
- * transform at 20 Hz, render others 100 ms in the past, and report hits that
- * the server re-validates before applying damage. Never pauses on ESC.
+ * transform at 20 Hz as 13-byte binary moves, render others an adaptive 50–140 ms
+ * in the past (netClock.ts), and report hits that the server re-validates
+ * (rewound to what we saw) before applying damage. Never pauses on ESC.
  */
 import type { Game, GameMode } from './game';
 import type { HitTarget, RayHit } from './hitscan';
 import type { MapId, Vec3 } from './mapData';
 import type { ShotFired } from './weapons';
-import { WEAPONS } from './weaponDefs';
+import { SLOTS, WEAPONS } from './weaponDefs';
+import { encodeMove } from './binaryProtocol';
+import { SnapFeed } from './netClock';
 import { RoomNetwork, type NetworkInterface } from './networkInterface';
 import { RemotePlayers } from './remotePlayers';
 import { MultiHud } from './hudMulti';
 import { WAKING_TEXT } from './lobby';
 import {
-  INTERP_DELAY_MS, MAX_HP, RESPAWN_MS, SEND_HZ, isVec3,
+  MAX_HP, RESPAWN_MS, SEND_HZ, isVec3,
   type ClientMsg, type MatchMode, type RosterEntry, type ServerMsg, type SpawnInfo, type Team,
 } from './protocol';
 import { DefusalClient, type DefusalHost } from './defusalClient';
@@ -42,7 +45,7 @@ export class OnlineMode implements GameMode {
   private alive = false;
   private life = 0;
   private sendTicks = 0; // counts 60 Hz ticks; send every TICKS_PER_SEND
-  private clockOffset: number | null = null; // serverTime - performance.now()
+  private readonly feed = new SnapFeed(); // binary snapshots → remote samples, server clock
   private kills = 0;
   private deaths = 0;
   private unsubs: (() => void)[] = [];
@@ -57,6 +60,10 @@ export class OnlineMode implements GameMode {
     game.hud.statsText('');
     this.unsubs.push(
       this.net.onMessage((m) => this.handle(m)),
+      this.net.onBinary((buf, at) => {
+        const f = this.feed.onFrame(buf, at);
+        if (f) this.remotes.pushSnapshot(f.time, f.players, this.localId);
+      }),
       this.net.onStatus((s) => {
         if (s === 'waking') this.mhud.status(WAKING_TEXT);
         else if (s === 'connecting' && this.localId) this.mhud.status('Connection lost — reconnecting…');
@@ -74,7 +81,7 @@ export class OnlineMode implements GameMode {
   camera(): CamPose | null { return this.dz?.camera() ?? null; }
   onKey(code: string): boolean { return this.dz?.onKey(code) ?? false; }
   setSolo(on: boolean): void { this.net.send({ t: 'solo', on }); }
-  serverNow(): number { return performance.now() + (this.clockOffset ?? 0); }
+  serverNow(): number { return this.feed.clock.serverNow(performance.now()); }
   send(m: ClientMsg): void { this.net.send(m); }
 
   get isHost(): boolean { return this.localId !== '' && this.localId === this.hostId; }
@@ -116,16 +123,18 @@ export class OnlineMode implements GameMode {
     if (++this.sendTicks < TICKS_PER_SEND) return;
     this.sendTicks = 0;
     if (!this.alive) return;
-    const p = this.game.player;
-    this.net.send({
-      t: 'state', life: this.life, p: [p.pos[0], p.pos[1], p.pos[2]], y: p.yaw, x: p.pitch,
-      c: p.crouched ? 1 : 0, w: this.game.weapons.current,
-    });
+    const p = this.game.player, w = this.game.weapons;
+    this.net.sendBinary(encodeMove({
+      p: p.pos, yaw: p.yaw, pitch: p.pitch, crouch: p.crouched, scoped: w.ads || w.zoom > 0,
+      moving: p.horizontalSpeed > 0.5, weapon: Math.max(0, SLOTS.indexOf(w.current)), life: this.life,
+    }));
   }
 
   frame(dt: number): void {
-    if (this.clockOffset !== null) {
-      this.remotes.update(performance.now() + this.clockOffset - INTERP_DELAY_MS, dt);
+    const clock = this.feed.clock;
+    this.net.interpMs = clock.totalDelay; // reported with pings: the server rewinds shots by this + rtt/2
+    if (clock.ready) {
+      this.remotes.update(clock.renderTime(performance.now()), dt);
       this.remotes.footsteps(dt, this.steps, (p) => this.game.sfx.footstepAt(p));
     }
     this.mhud.frame(dt);
@@ -155,6 +164,7 @@ export class OnlineMode implements GameMode {
     switch (m.t) {
       case 'welcome':
         this.localId = m.id;
+        this.feed.setEpoch(m.epoch);
         this.mhud.status(null);
         this.applyRoster(m.roster, m.mode, m.hostId, m.map);
         this.spawnSelf(m.spawn, MAX_HP);
@@ -162,14 +172,9 @@ export class OnlineMode implements GameMode {
         return;
       case 'roster':
         return this.applyRoster(m.roster, m.mode, m.hostId, m.map);
-      case 'snap': {
-        const sample = m.time - performance.now();
-        // Track the fastest-arriving packets (least delayed), drift slowly otherwise.
-        if (this.clockOffset === null) this.clockOffset = sample;
-        else this.clockOffset += (sample - this.clockOffset) * (sample > this.clockOffset ? 0.3 : 0.02);
-        this.remotes.pushSnapshot(m.time, m.players, this.localId);
+      case 'pos': // the server refused a move (speed guard): back to where it has us
+        if (m.life === this.life && isVec3(m.p)) this.game.player.teleport(m.p);
         return;
-      }
       case 'shot': {
         if (!isVec3(m.o)) return;
         if (m.w === 'knife') return this.game.sfx.swishAt(m.h === 1, m.o);
@@ -257,6 +262,7 @@ export class OnlineMode implements GameMode {
       this.game.setMap(getMap(map));
     }
     this.roster = roster;
+    this.feed.setRoster(roster);
     this.matchMode = mode;
     this.hostId = hostId;
     if (mode === 'defusal' && !this.dz) this.dz = new DefusalClient(this.dzHost());

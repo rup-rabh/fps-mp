@@ -8,14 +8,19 @@ import { DEFUSAL } from '../src/defusalRules';
 import type { Vec3 } from '../src/mapData';
 import { ARENA as MAP } from '../src/maps';
 import type { Loadout, RoundState, ServerMsg } from '../src/protocol';
+import { SnapshotDecoder } from '../src/binaryProtocol';
 
 let clock = 1_000_000;
-const room = new GameRoom('TEST', () => {}, { now: () => clock, autoTick: false });
-type C = { id: string; name: string; msgs: (ServerMsg & { at: number })[]; send(d: string): void; close(): void };
+const room = new GameRoom('TEST', () => {}, { now: () => clock, autoTick: false, trustMoves: true }); // tests teleport players
+type C = { id: string; name: string; msgs: (ServerMsg & { at: number })[]; snaps: SnapshotDecoder; last: ReturnType<SnapshotDecoder['apply']>; send(d: string | ArrayBuffer): void; close(): void };
 const conn = (name: string): C => {
-  const c: C = { id: name.toLowerCase(), name, msgs: [], send: (d) => c.msgs.push({ ...JSON.parse(d), at: clock }), close() {} };
+  const c: C = {
+    id: name.toLowerCase(), name, msgs: [], snaps: new SnapshotDecoder(), last: null, close() {},
+    send: (d) => { if (typeof d === 'string') c.msgs.push({ ...JSON.parse(d), at: clock }); else c.last = c.snaps.apply(d); },
+  };
   room.onConnect(c);
   room.onMessage(c, JSON.stringify({ t: 'join', name }));
+  room.onMessage(c, JSON.stringify({ t: 'ping', ts: 0, rtt: 0, interp: 0 })); // zero-latency client: no rewind
   return c;
 };
 const send = (c: C, m: object) => room.onMessage(c, JSON.stringify(m));
@@ -56,7 +61,7 @@ check('one_T_spawns_with_C4', loadout(carrier).bomb && !loadout(other).bomb && R
 const spawnPos = [...P(ct).p] as Vec3;
 at(ct, [spawnPos[0] + 5, 0, spawnPos[2] - 5]);
 run(100);
-const snapCt = of(t1, 'snap').at(-1)!.players.find((p) => p.id === ct.id)!;
+const snapCt = t1.last!.entries.find((e) => e.slot === P(ct).slot)!;
 check('freeze_locks_movement', P(ct).p.join() === spawnPos.join() && snapCt.p.join() === spawnPos.join(), P(ct).p);
 check('buy_awp_insufficient_funds', buy(t1, 'awp').reason === 'Insufficient funds' && loadout(t1).money === 800);
 check('buy_kit_ct_only', buy(t1, 'kit').reason === 'CT only');
