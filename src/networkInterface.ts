@@ -10,6 +10,7 @@ const PING_INTERVAL_MS = 2000;
 const RTT_WINDOW = 5; // min over the last ~10 s
 const SLOW_CONNECT_MS = 2000; // longer than this → probably a sleeping (cold) server
 const RETRY_BASE_MS = 1000;
+const HANDSHAKE_TIMEOUT_MS = 20_000; // a stalled handshake is abandoned and retried
 const RETRY_MAX_MS = 5000;
 
 /** 'waking': handshake slow / retrying — the server is probably cold-starting. */
@@ -82,6 +83,7 @@ export class RoomNetwork extends NetworkBase {
   private slowTimer: ReturnType<typeof setTimeout> | null = null;
   private rttSamples: number[] = [];
   private attempt = 0;
+  private downSince = 0; // when we last stopped being connected (cold-start timer)
   private room = '';
   private name = '';
 
@@ -92,6 +94,7 @@ export class RoomNetwork extends NetworkBase {
     this.rttSamples = [];
     this.rtt = 0;
     this.attempt = 0;
+    this.downSince = performance.now();
     this.pingTimer = setInterval(() => this.ping(), PING_INTERVAL_MS);
     this.open();
   }
@@ -113,13 +116,20 @@ export class RoomNetwork extends NetworkBase {
     if (this.status === 'open') this.sendRaw(msg);
   }
 
+  /**
+   * One connection attempt. Render free instances sleep: their proxy may hold the
+   * handshake for 30–50 s or refuse it while booting. Either way, once we've been
+   * disconnected for SLOW_CONNECT_MS the status becomes 'waking' (and stays so across
+   * retries); failed / stalled attempts retry with capped backoff, forever.
+   */
   private open(): void {
-    this.setStatus('connecting');
+    this.setStatus(this.downFor() >= SLOW_CONNECT_MS ? 'waking' : 'connecting');
     const socket = new WebSocket(roomSocketUrl(this.room, this.clientId));
     this.socket = socket;
-    // Render free instances sleep; if the handshake is slow, tell the UI it's a cold start.
-    this.slowTimer = setTimeout(() => { if (this.status !== 'open') this.setStatus('waking'); }, SLOW_CONNECT_MS);
+    this.armSlowTimer();
+    const stall = setTimeout(() => { if (this.socket === socket && this.status !== 'open') socket.close(); }, HANDSHAKE_TIMEOUT_MS);
     socket.onopen = () => {
+      clearTimeout(stall);
       if (this.slowTimer) clearTimeout(this.slowTimer);
       this.attempt = 0;
       this.setStatus('open');
@@ -134,14 +144,28 @@ export class RoomNetwork extends NetworkBase {
       this.dispatch(m);
     };
     socket.onclose = () => {
+      clearTimeout(stall);
       if (this.socket !== socket) return;
       if (this.slowTimer) clearTimeout(this.slowTimer);
       this.socket = null;
-      // Keep showing "waking" during cold-start retries; otherwise "connecting".
-      this.setStatus(this.status === 'waking' || this.attempt > 0 ? 'waking' : 'connecting');
+      if (this.status === 'open') this.downSince = performance.now(); // dropped mid-game
+      this.setStatus(this.downFor() >= SLOW_CONNECT_MS ? 'waking' : 'connecting');
+      this.armSlowTimer(); // the 2 s mark may pass while we wait to retry
       const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** this.attempt++);
       this.retryTimer = setTimeout(() => this.open(), delay);
     };
+  }
+
+  /** Flip to 'waking' exactly when we've been down for SLOW_CONNECT_MS (if still not open). */
+  private armSlowTimer(): void {
+    if (this.slowTimer) clearTimeout(this.slowTimer);
+    this.slowTimer = setTimeout(() => {
+      if (this.status !== 'open' && this.status !== 'closed') this.setStatus('waking');
+    }, Math.max(0, SLOW_CONNECT_MS - this.downFor()));
+  }
+
+  private downFor(): number {
+    return performance.now() - this.downSince;
   }
 
   /**

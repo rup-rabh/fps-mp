@@ -44,9 +44,9 @@ const lobby = new Lobby({
     online = mode;
     game.start(mode);
     setHudVisible(true);
-    game.lockPointer(); // may be refused: the click gesture is gone after the async health check
+    game.lockPointer(); // still inside the Join click, so pointer lock is normally granted
     refreshMenu();
-    setTimeout(() => { if (game.mode === mode && !game.input.locked) game.hud.showMenu(true); }, 500);
+    setTimeout(() => { if (game.mode === mode && !game.input.locked) game.hud.showMenu(true); }, 500); // refused → Resume menu
   },
 });
 

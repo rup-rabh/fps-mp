@@ -2,25 +2,12 @@
 import { ROOM_CODE_RE, makeRoomCode, sanitizeName } from './protocol';
 
 const NAME_KEY = 'greybox-fps-name';
-const SLOW_MS = 2000; // show the cold-start message after this long
-const WAKE_TIMEOUT_MS = 75_000; // give up after this long
-const RETRY_MS = 1500;
+/**
+ * Shown in-game (net banner) while the room WebSocket handshake is slow / retrying.
+ * There is deliberately no pre-join `fetch('/health')`: ad-blockers can block it
+ * (net::ERR_BLOCKED_BY_CLIENT). /health exists only for Render's own health check.
+ */
 export const WAKING_TEXT = 'Waking up game server (up to 40s)...';
-
-/** Polls GET /health until it answers 200 (auto-retry), or the timeout passes. */
-export async function waitForServer(timeoutMs: number): Promise<boolean> {
-  const deadline = performance.now() + timeoutMs;
-  while (performance.now() < deadline) {
-    try {
-      const res = await fetch('/health', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
-      if (res.ok) return true;
-    } catch {
-      /* asleep, booting, or network blip: retry */
-    }
-    await new Promise((r) => setTimeout(r, RETRY_MS));
-  }
-  return false;
-}
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -59,9 +46,7 @@ export class Lobby {
   private readonly codeIn = $<HTMLInputElement>('codeInput');
   private readonly err = $('lobbyError');
   private readonly created = $('createdPanel');
-  private readonly status = $('lobbyStatus');
   private createdCode = '';
-  private busy = false;
 
   constructor(private readonly actions: LobbyActions) {
     this.nameIn.value = localStorage.getItem(NAME_KEY) ?? '';
@@ -93,7 +78,6 @@ export class Lobby {
   show(error: string | null = null): void {
     this.el.style.display = 'flex';
     this.created.style.display = 'none';
-    this.statusLine(null);
     this.error(error);
   }
 
@@ -107,32 +91,11 @@ export class Lobby {
     this.go(code);
   }
 
-  /** Health-check first: a sleeping Render instance can take ~30–50 s to wake. */
-  private async go(code: string): Promise<void> {
-    if (this.busy) return;
-    this.busy = true;
-    this.setButtons(false);
+  /** Join straight away: RoomNetwork reports a slow (cold-start) handshake and retries by itself. */
+  private go(code: string): void {
     this.error(null);
     setRoomUrl(code);
-    const slow = setTimeout(() => this.statusLine(WAKING_TEXT), SLOW_MS);
-    const ok = await waitForServer(WAKE_TIMEOUT_MS);
-    clearTimeout(slow);
-    this.statusLine(null);
-    this.setButtons(true);
-    this.busy = false;
-    if (!ok) return this.error('The game server did not respond. Check your connection and try again.');
     this.actions.join(code, sanitizeName(this.nameIn.value));
-  }
-
-  private statusLine(text: string | null): void {
-    this.status.textContent = text ?? '';
-    this.status.style.display = text ? 'block' : 'none';
-  }
-
-  private setButtons(enabled: boolean): void {
-    for (const id of ['createBtn', 'enterCreated', 'joinBtn', 'offlineBtn']) {
-      ($(id) as HTMLButtonElement).disabled = !enabled;
-    }
   }
 
   private error(msg: string | null): void {

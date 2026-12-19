@@ -88,10 +88,6 @@ body { font: 13px/1.4 ui-monospace, Consolas, monospace; color: #eee; user-selec
 .joinRow { display: flex; gap: 8px; margin: 6px 0 10px; }
 .joinRow input { margin: 0 !important; width: 110px !important; text-align: center; letter-spacing: 6px; text-transform: uppercase; }
 .joinRow button { margin: 0 !important; }
-#lobbyStatus { display: none; margin-top: 6px; padding: 8px; color: #ffd24a; background: #2b2612; border: 1px solid #6b5a1e; }
-#lobbyStatus::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border: 2px solid #ffd24a;
-  border-right-color: transparent; border-radius: 50%; vertical-align: -1px; animation: spin .8s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
 #lobby button:disabled { opacity: .5; cursor: default; }
 #lobbyError { display: none; margin-top: 6px; padding: 8px; color: #ffb3b3; background: #3a1717; border: 1px solid #6b2a2a; }
 
