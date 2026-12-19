@@ -3,6 +3,7 @@
  * a soft additive glow box so Ts can find it; planted → the LED blinks with
  * each beep, and the beep tempo speeds up as detonation approaches. No lights.
  */
+import { REACH } from './spatialMath';
 import * as THREE from 'three';
 import type { Vec3 } from './mapData';
 import type { Sfx } from './audio';
@@ -48,7 +49,7 @@ export class C4Model {
   get visible(): boolean { return this.group.visible; }
 
   /** `mode`: hidden / dropped (glow) / planted (blinking + beeping). */
-  update(dt: number, mode: 'hidden' | 'dropped' | 'planted', p: Vec3 | undefined, leftMs: number, listener: Vec3): void {
+  update(dt: number, mode: 'hidden' | 'dropped' | 'planted', p: Vec3 | undefined, leftMs: number): void {
     this.t += dt;
     this.group.visible = mode !== 'hidden' && !!p;
     if (!this.group.visible || !p) return;
@@ -65,8 +66,7 @@ export class C4Model {
     if (this.nextBeep <= 0 && leftMs > 0) {
       this.nextBeep = beepInterval(leftMs);
       this.blink = 0.07;
-      const d = Math.hypot(p[0] - listener[0], p[1] - listener[1], p[2] - listener[2]);
-      this.sfx.beep(leftMs < 3000 ? 2600 : 2100, 0.06, 0.35 / (1 + d / 10));
+      this.sfx.beepAt([p[0], p[1] + 0.15, p[2]], REACH.c4Planted, leftMs < 3000 ? 2600 : 2100, 0.06, 0.4); // from the bomb
     }
     this.led.material = this.blink > 0 ? ledOn : ledOff;
   }

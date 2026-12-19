@@ -15,6 +15,7 @@ import {
 import { FlashQueue, chooseSpawn, type Player, type RoomCtx } from './combat';
 import { onShot, onState, onThrow } from './actions';
 import { Defusal } from './defusal';
+import { DEFAULT_SETTINGS, sameSettings, sanitizeSettings, type RoomSettings } from '../src/presets';
 
 /** Transport-agnostic socket handle (the Node `ws` server adapts to this). */
 export interface Connection { readonly id: string; send(data: string): void; close(code: number, reason: string): void }
@@ -29,6 +30,8 @@ export class GameRoom implements RoomCtx {
   mode: MatchMode = 'ffa';
   map: MapData = getMap(DEFAULT_MAP);
   defusal: Defusal | null = null;
+  /** Room rules: defaults until the host changes them; survive mode / map switches. */
+  settings: RoomSettings = { ...DEFAULT_SETTINGS };
   private hostId = '';
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastRoster = 0;
@@ -75,6 +78,7 @@ export class GameRoom implements RoomCtx {
       case 'solo':
         if (host) this.defusal?.setSolo(m.on === true);
         return;
+      case 'settings': return this.changeSettings(p, host, m.s);
       case 'buy':
         if (BUY_ORDER.includes(m.item)) this.defusal?.buy(p, m.item);
         return;
@@ -166,6 +170,7 @@ export class GameRoom implements RoomCtx {
       t: 'welcome', id: p.id, spawn: { p: p.p, yaw: p.yaw, life: p.life }, mode: this.mode, map: this.map.id,
       hostId: this.hostId, roster: this.roster(), alive: p.alive ? 1 : 0,
     });
+    this.send(p, { t: 'room_settings', s: this.settings });
     this.broadcastRoster();
     if (this.defusal) {
       this.defusal.sendLoadout(p);
@@ -185,6 +190,14 @@ export class GameRoom implements RoomCtx {
       this.timer = null;
     }
     this.broadcastRoster();
+  }
+
+  /** Host only. A rejected or no-op change re-sends the current rules so the sender's menu snaps back. */
+  private changeSettings(p: Player, host: boolean, patch: unknown): void {
+    const next = sanitizeSettings(patch, this.settings);
+    if (!host || sameSettings(next, this.settings)) return this.send(p, { t: 'room_settings', s: this.settings });
+    this.settings = next;
+    this.broadcast({ t: 'room_settings', s: next });
   }
 
   private setMode(mode: MatchMode): void {

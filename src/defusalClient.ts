@@ -11,6 +11,7 @@ import { DEFUSAL, SIDE_NAME, buyWindowReason, inBuyZone, sideOf, siteAt, type Bu
 import type { Vec3 } from './mapData';
 import { DefusalHud } from './hudDefusal';
 import { C4Model } from './c4';
+import { REACH } from './spatialMath';
 import { BuyMenu } from './buyMenu';
 import { Spectator, type CamPose } from './spectate';
 import { buildBombsites, animateBombsites } from './bombsites';
@@ -86,11 +87,11 @@ export class DefusalClient {
         if (m.ok) g.sfx.switchWeapon();
         return true;
       case 'c4': {
-        const near = m.p ? g.falloff(m.p, 10) : 0.5;
-        if (m.ev === 'defuseStart') g.sfx.defuseStart(near);
-        else if (m.ev === 'planted') g.sfx.beep(2400, 0.25, 0.4 * near + 0.1);
+        // World sounds come from the bomb itself (panned, muffled by distance and walls); confirmations are UI.
+        if (m.ev === 'defuseStart' && m.p) g.sfx.defuseStartAt(m.p);
+        else if (m.ev === 'planted' && m.p) g.sfx.beepAt(m.p, REACH.c4Planted, 2400, 0.25, 0.5);
         else if (m.ev === 'defused') { g.sfx.beep(1200, 0.12, 0.3); g.sfx.beep(1800, 0.2, 0.3); }
-        else if (m.ev === 'exploded' && m.p) { g.sfx.explosion(g.falloff(m.p, 25)); g.effects.flashBurst(m.p); }
+        else if (m.ev === 'exploded' && m.p) { g.sfx.explosionAt(m.p); g.effects.flashBurst(m.p); }
         return true;
       }
       case 'hit':
@@ -169,7 +170,7 @@ export class DefusalClient {
     if (this.sitesMap !== g.map.id) { g.scene.remove(this.sites); this.sites = this.buildSites(); } // map changed
     animateBombsites(this.sites, (this.t += dt));
     const planted = r?.bomb.s === 'planted';
-    this.c4.update(dt, planted ? 'planted' : r?.bomb.s === 'dropped' ? 'dropped' : 'hidden', r?.bomb.p, (r?.bomb.at ?? 0) - now, me);
+    this.c4.update(dt, planted ? 'planted' : r?.bomb.s === 'dropped' ? 'dropped' : 'hidden', r?.bomb.p, (r?.bomb.at ?? 0) - now);
     if (!r) return;
 
     const left = (planted ? r.bomb.at! : r.endsAt) - now;
@@ -195,7 +196,7 @@ export class DefusalClient {
     if (r.act?.kind === 'plant' && (this.keypad -= dt) <= 0) { // keypad beeps while the C4 is armed
       this.keypad = 0.4;
       const p = r.act.id === this.host.localId ? me : this.host.remotes.view(r.act.id)?.p;
-      if (p) g.sfx.beep(1500 + Math.random() * 600, 0.05, 0.25 * g.falloff(p, 8));
+      if (p) g.sfx.beepAt([p[0], p[1] + 1, p[2]], REACH.keypad, 1500 + Math.random() * 600, 0.05, 0.3); // at the planter's hands
     }
 
     const badges = [...(this.l.bomb ? ['C4'] : []), ...(this.l.kit ? ['KIT'] : [])];

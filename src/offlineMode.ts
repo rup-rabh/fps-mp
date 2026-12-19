@@ -5,6 +5,7 @@ import type { Game, GameMode } from './game';
 import type { HitTarget, RayHit } from './hitscan';
 import type { ShotFired } from './weapons';
 import { hitDamage, isBackstab } from './weaponDefs';
+import { StepTracker } from './footsteps';
 
 const BOT_YAW = 0; // bots face -Z (their visor side)
 
@@ -15,6 +16,7 @@ export class OfflineMode implements GameMode {
   readonly localId = '';
   private readonly bots: BotManager;
   private score = { kills: 0, shots: 0, hits: 0, heads: 0 };
+  private readonly steps = new StepTracker(); // bot footsteps, same rules as remote players
 
   constructor(private readonly game: Game) {
     this.bots = new BotManager(game.scene, game.map.botSpawns);
@@ -57,6 +59,10 @@ export class OfflineMode implements GameMode {
 
   tick(dt: number): void {
     this.bots.tick(dt);
+    for (const b of this.bots.bots) {
+      if (!b.alive) this.steps.forget(b.id);
+      else if (this.steps.update(b.id, b.pos, dt)) this.game.sfx.footstepAt([b.pos[0], b.pos[1] + 0.1, b.pos[2]]);
+    }
   }
 
   frame(dt: number, alpha: number): void {

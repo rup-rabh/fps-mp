@@ -46,6 +46,22 @@ retries; in-game, the socket auto-reconnects (1 s → 5 s backoff) with the same
 | 4 | Flashbang | 2 per life, bounces off walls/floor, detonates 1.5 s after the throw | 0.96× |
 | 5 | AWP | 5 rds, 115 dmg (1-shot), 1.45 s bolt, 3.5 s reload; Mouse 2: 1x → 2x → off | 0.80× / 0.40× scoped |
 
+**Match Settings** (ESC menu; online only the host can change them, everyone else sees them read-only;
+a top-right badge shows `CS:GO` / `VALO`). New rooms start on the defaults: CS:GO, recoil on, spatial
+sounds on, normal gravity, auto-reload on.
+
+| Preset | Movement | Gunplay |
+|---|---|---|
+| **CS:GO** (default) | 6.4 m/s, light momentum, instant counter-strafe, crisp air control | Learnable spray: climbs for bullets 1–6, then a repeating horizontal S-curve; tight when under 1.2 m/s |
+| **Valorant** | 5.7 m/s, stops almost dead, weak air control, **tagging** (hit → 45 % speed for 0.25 s, decided by the server) | Tighter first shot, fast reset between 2–4 round bursts, seeded sway after bullet 4; rifle Mouse 2 = 1.25× ADS (0.85× fire rate, 0.72× move, −25 % recoil/spread) |
+
+**Audio:** world sounds (other players' shots, knife swings, footsteps, grenade clinks and bangs, C4 beeps / defuse / explosion)
+are panned, get quieter *and* deeper with distance, and sound muffled through walls (one ray per sound). Your own gun and the UI stay centred.
+Footsteps every 2.2 m while running (> 3.5 m/s); **Shift-walk** (0.54× speed) and crouching are silent. No extra network traffic.
+
+Recoil off = no spray kick and no moving / airborne inaccuracy. Low gravity = 0.55× gravity.
+Auto-reload starts 0.25 s after the last round; clicking on an empty mag reloads at once; switching weapons cancels it.
+
 Keys `1`–`5`, scroll wheel, `Q` = previous weapon. Online, a hit on what you *see* shows an instant
 white hitmarker + tick; the server's confirmation turns it red (kill) / red + dink (headshot).
 The server stays authoritative for HP and kills. Tracers (20 pooled beams) and muzzle flashes are
@@ -104,6 +120,8 @@ Rendering merges all boxes per material (Arena 4, Sandstone 5, Courtyard 4, Alle
 ```
 npm run test:math     # flash blind / grenade bounce / backstab / move speed (no server)
 npm run test:defusal  # full simulated Defusal match on a fake clock (no server)
+npm run test:audio    # spatial mix: pan, distance gain + tone, wall occlusion, front/back; footstep strides; voice cap + cleanup
+npm run test:presets  # auto-reload, CS:GO spray / Valorant burst reset + ADS + decel, recoil off, low gravity, host-only room_settings
 npm run test:maps     # every map: spawns/zones clear, ODC / ODC 2 sight lines (incl. jumping), walk-in seats/bays, 1.3 m aisles, stairs, grenades, map switch; Courtyard / Alleyway: every stair walked, full reachability, no spawn sight lines incl. jumping, flashbangs off roofs
 npm start             # then, in another terminal:
 npm run test:server   # AWP one-shot, knife slash/stab/backstab/reach, flashbang timing + limit
@@ -141,6 +159,9 @@ Browsers reserve Ctrl+W, so use C to crouch while holding W.
 | `src/materials.ts` | Procedural canvas textures + materials per map material tag. |
 | `src/hitscan.ts`, `src/hitboxes.ts` | Ray-vs-AABB and head/body hitbox layout (shared with server). |
 | `src/weaponDefs.ts` | Weapon stats (shared with server). |
+| `src/presets.ts`, `src/recoil.ts` | Room settings + CS:GO / Valorant movement and gunplay presets (shared with server); spray patterns + spread math. |
+| `src/spatialMath.ts`, `src/synth.ts`, `src/footsteps.ts` | Spatial mix (pan, rolloff, distance lowpass, 1-ray occlusion, reach per sound); Web Audio primitives + capped spatial voices; stride-based footsteps. |
+| `src/matchSettingsUi.ts`, `src/viewmodelRig.ts` | ESC-menu Match Settings panel; first-person viewmodel scene + animation. |
 | `src/playerController.ts` | 60 Hz movement + AABB sliding collision. |
 | `src/game.ts` | Mode-agnostic core loop: player, weapons, render, `GameMode` interface. |
 | `src/offlineMode.ts` | Offline Practice with 5 bots (`src/bots.ts`). |

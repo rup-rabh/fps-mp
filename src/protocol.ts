@@ -6,6 +6,7 @@ import type { MapId, Vec3 } from './mapData';
 import type { HitPart } from './hitscan';
 import type { WeaponId } from './weaponDefs';
 import type { BombStatus, BuyItem, Phase, Primary, Side, SiteId } from './defusalRules';
+import type { RoomSettings } from './presets';
 
 export type Team = 'red' | 'blue';
 export type MatchMode = 'ffa' | 'tdm' | 'defusal';
@@ -81,7 +82,8 @@ export type ClientMsg =
   | { t: 'buy'; item: BuyItem }
   | { t: 'use'; on: boolean } // E held: plant / defuse
   | { t: 'solo'; on: boolean } // host: 1-player test rounds
-  | { t: 'map'; map: MapId }; // host: switch map (resets the match)
+  | { t: 'map'; map: MapId } // host: switch map (resets the match)
+  | { t: 'settings'; s: Partial<RoomSettings> }; // host: change room rules (no reset)
 
 export type ServerMsg =
   | { t: 'welcome'; id: string; spawn: SpawnInfo; mode: MatchMode; map: MapId; hostId: string; roster: RosterEntry[]; alive?: 0 | 1 }
@@ -90,7 +92,7 @@ export type ServerMsg =
   | { t: 'shot'; id: string; o: Vec3; d: Vec3; w: WeaponId; e: Vec3; h?: 1 } // e: where it landed (tracer end)
   | { t: 'throw'; id: string; o: Vec3; d: Vec3 }
   | { t: 'flash'; id: string; p: Vec3 } // server-timed detonation
-  | { t: 'hit'; shooter: string; target: string; dmg: number; head: boolean; hp: number; from: Vec3 }
+  | { t: 'hit'; shooter: string; target: string; dmg: number; head: boolean; hp: number; from: Vec3; tag?: 1 } // tag: slow the target
   | { t: 'kill'; killer: string; victim: string; w: WeaponId; head: boolean }
   | { t: 'spawn'; id: string; spawn: SpawnInfo; hp: number }
   | { t: 'pong'; ts: number }
@@ -98,7 +100,8 @@ export type ServerMsg =
   | { t: 'round'; r: RoundState }
   | { t: 'loadout'; l: Loadout }
   | { t: 'buyres'; item: BuyItem; ok: boolean; reason?: string }
-  | { t: 'c4'; ev: C4Event; id: string; p?: Vec3 };
+  | { t: 'c4'; ev: C4Event; id: string; p?: Vec3 }
+  | { t: 'room_settings'; s: RoomSettings }; // on join and on every host change
 
 export function encode(msg: ClientMsg | ServerMsg): string {
   return JSON.stringify(msg);

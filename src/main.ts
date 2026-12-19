@@ -10,6 +10,8 @@ import { OfflineMode } from './offlineMode';
 import { OnlineMode } from './onlineMode';
 import { Lobby, copyInvite, setRoomUrl } from './lobby';
 import { MAP_IDS, getMap, isMapId } from './maps';
+import { DEFAULT_SETTINGS, sanitizeSettings, type RoomSettings } from './presets';
+import { MatchSettingsPanel } from './matchSettingsUi';
 
 // ---------- Renderer (integrated-GPU friendly) ----------
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false });
@@ -24,11 +26,26 @@ const game = new Game(renderer, scene, loadSettings()); // builds the default ma
 
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
 let online: OnlineMode | null = null;
+let offlineRules: RoomSettings = { ...DEFAULT_SETTINGS }; // Offline Practice keeps its own rules
+
+// Match Settings: offline changes apply at once; online the host asks the server, which broadcasts them.
+const matchPanel = new MatchSettingsPanel({
+  rules: () => game.rules,
+  editable: () => !online || online.isHost,
+  hint: () => (!online ? '' : online.isHost ? '(you are the host)' : '(set by the host)'),
+  change(patch) {
+    if (online) return online.setSettings(patch);
+    offlineRules = sanitizeSettings(patch, offlineRules);
+    game.setRules(offlineRules);
+    matchPanel.refresh();
+  },
+});
 
 const lobby = new Lobby({
   offline() {
     lobby.hide();
     online = null;
+    game.setRules(offlineRules);
     game.start(new OfflineMode(game));
     setHudVisible(true);
     game.lockPointer();
@@ -36,6 +53,7 @@ const lobby = new Lobby({
   },
   join(code, name) {
     lobby.hide();
+    game.setRules(DEFAULT_SETTINGS); // until the server's room_settings arrives
     const mode = new OnlineMode(game, code, name);
     mode.onRoomChange = refreshMenu;
     mode.onFatal = (msg) => leaveToLobby(msg);
@@ -98,6 +116,7 @@ mapSelect.addEventListener('change', () => {
 });
 
 function refreshMenu(): void {
+  matchPanel.refresh();
   mapSelect.value = game.map.id;
   mapSelect.disabled = !!online && !online.isHost;
   $('mapHint').textContent = online && !online.isHost ? '(host picks)' : online ? '(resets the match)' : '';

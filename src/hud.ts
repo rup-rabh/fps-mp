@@ -94,6 +94,16 @@ export class Hud {
     this.crossEl.style.display = on ? 'none' : '';
   }
 
+  /** Valorant rifle ADS: the crosshair tightens a little. */
+  ads(on: boolean): void {
+    if (on !== this.crossEl.classList.contains('ads')) this.crossEl.classList.toggle('ads', on);
+  }
+
+  /** Top-right gunplay preset badge (CS:GO / VALO). */
+  badge(text: string): void {
+    this.set($('presetBadge'), text);
+  }
+
   /** Slot strip: 1 RIFLE · 2 PISTOL · 3 KNIFE · 4 FLASH ×n · 5 AWP. */
   slots(current: string, flashes: number, owns: (id: WeaponId) => boolean = () => true): void {
     const html = SLOT_NAMES.map(([id, label], i) => {

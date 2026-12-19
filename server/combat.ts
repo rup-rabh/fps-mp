@@ -10,6 +10,7 @@ import { KNIFE, hitDamage, isBackstab, meleeInterval, type WeaponDef, type Weapo
 import type { MatchMode, ServerMsg, Team } from '../src/protocol';
 import type { Primary } from '../src/defusalRules';
 import type { Defusal } from './defusal';
+import type { RoomSettings } from '../src/presets';
 import type { Connection } from './gameRoom';
 
 export const HISTORY_MS = 600; // how far back a shot may be validated (≈ RTT + interp delay)
@@ -51,6 +52,7 @@ export interface RoomCtx {
   readonly mode: MatchMode;
   readonly map: MapData; // the room's active map: collision, hitscan, grenades, spawns, zones
   readonly defusal: Defusal | null;
+  readonly settings: RoomSettings; // preset / recoil / sounds / gravity / auto-reload
   now(): number;
   broadcast(m: ServerMsg): void;
   send(p: Player, m: ServerMsg): void;

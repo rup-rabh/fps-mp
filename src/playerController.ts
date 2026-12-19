@@ -10,6 +10,7 @@
  * blocking (stairs); walking down steps snaps to the lower floor.
  */
 import type { MapBox, SpawnPoint, Vec3 } from './mapData';
+import { DEFAULT_SETTINGS, TAGGING, moveTuning, type MoveTuning } from './presets';
 
 export interface MoveInput {
   forward: boolean;
@@ -33,7 +34,7 @@ export const PLAYER_CFG = {
   crouchEye: 1.05,
   crouchLerp: 14, // eye-height smoothing rate (1/s)
   runSpeed: 6.4,
-  walkSpeed: 3.4,
+  walkSpeed: 3.456, // Shift: 0.54 × run, silent (presets.ts WALK_MULT)
   crouchSpeed: 2.2,
   groundAccel: 10,
   airAccel: 2,
@@ -60,6 +61,10 @@ export class PlayerController {
   crouched = false;
   /** Weapon move-speed multiplier (knife 1.0, rifle 0.88, scoped AWP 0.4 …). */
   speedScale = 1;
+  /** Preset movement (speeds, accel, friction, gravity); PLAYER_CFG holds the CS:GO defaults. */
+  tune: MoveTuning = moveTuning(DEFAULT_SETTINGS);
+  /** Seconds of Valorant bullet tagging left (speed capped to TAGGING.speedMult). */
+  tagTime = 0;
   eyeHeight: number = C.standEye;
   prevEyeHeight: number = C.standEye;
   private jumpHeld = false;
@@ -81,7 +86,13 @@ export class PlayerController {
     this.yaw = s.yaw;
     this.pitch = 0;
     this.crouched = false;
+    this.tagTime = 0;
     this.eyeHeight = this.prevEyeHeight = C.standEye;
+  }
+
+  /** Took a hit under tagging rules: slowed for TAGGING.duration. */
+  tag(): void {
+    this.tagTime = TAGGING.duration;
   }
 
   get height(): number {
@@ -117,7 +128,10 @@ export class PlayerController {
     let wz = -cos * fwd - sin * side;
     const len = Math.hypot(wx, wz);
     if (len > 0) { wx /= len; wz /= len; }
-    const maxSpeed = (this.crouched ? C.crouchSpeed : input.walk ? C.walkSpeed : C.runSpeed) * this.speedScale;
+    const T = this.tune;
+    const tagged = this.tagTime > 0;
+    if (tagged) this.tagTime -= dt;
+    const maxSpeed = (this.crouched ? T.crouchSpeed : input.walk ? T.walkSpeed : T.runSpeed) * this.speedScale * (tagged ? TAGGING.speedMult : 1);
     const wishSpeed = len > 0 ? maxSpeed : 0;
 
     // Jump on press (not hold) — no auto-bhop.
@@ -129,11 +143,13 @@ export class PlayerController {
 
     if (this.onGround) {
       this.applyFriction(dt);
-      this.accelerate(wx, wz, wishSpeed, C.groundAccel, dt);
+      this.accelerate(wx, wz, wishSpeed, T.groundAccel, dt);
+      const sp = this.horizontalSpeed; // tagged: the slow bites at once
+      if (tagged && sp > maxSpeed) { this.vel[0] *= maxSpeed / sp; this.vel[2] *= maxSpeed / sp; }
     } else {
-      this.accelerate(wx, wz, wishSpeed, C.airAccel, dt);
+      this.accelerate(wx, wz, wishSpeed, T.airAccel, dt);
     }
-    this.vel[1] = Math.max(this.vel[1] - C.gravity * dt, -C.maxFall);
+    this.vel[1] = Math.max(this.vel[1] - C.gravity * T.gravityScale * dt, -C.maxFall);
 
     const grounded = this.onGround;
     this.onGround = false;
@@ -152,7 +168,7 @@ export class PlayerController {
       this.vel[0] = this.vel[2] = 0;
       return;
     }
-    const drop = Math.max(speed, C.stopSpeed) * C.friction * dt;
+    const drop = Math.max(speed, this.tune.stopSpeed) * this.tune.friction * dt;
     const scale = Math.max(speed - drop, 0) / speed;
     this.vel[0] *= scale;
     this.vel[2] *= scale;

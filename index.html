@@ -16,7 +16,7 @@
       <div id="crosshair"><i class="l"></i><i class="r"></i><i class="t"></i><i class="b"></i></div>
       <div id="hitmarker"><i></i><i></i><i></i><i></i></div>
       <div id="perf"></div>
-      <div id="stats"></div>
+      <div id="topRight"><span id="presetBadge"></span><span id="stats"></span></div>
       <div id="killfeed" style="display: none"></div>
       <div id="log"></div>
       <div id="hp" style="display: none"><span>HP</span><b>100</b></div>
@@ -71,6 +71,18 @@
         <label id="mapRow">Map <span id="mapHint"></span>
           <select id="mapSelect"></select>
         </label>
+        <div id="matchSettings">
+          <div class="msHead">MATCH SETTINGS <em id="msHint"></em></div>
+          <div class="row2 ms">
+            <button id="msCsgo">CS:GO</button><button id="msValo">VALORANT</button>
+            <button id="msGravN">NORMAL GRAV</button><button id="msGravL">LOW GRAV</button>
+          </div>
+          <div class="msChecks">
+            <label class="row"><input id="msRecoil" type="checkbox" /> Recoil &amp; Inaccuracy</label>
+            <label class="row"><input id="msSounds" type="checkbox" /> Spatial Sounds</label>
+            <label class="row"><input id="msAuto" type="checkbox" /> Auto-Reload</label>
+          </div>
+        </div>
         <label>Sensitivity <span id="sensVal"></span>
           <input id="sens" type="range" min="0.1" max="8" step="0.05" />
         </label>
@@ -84,7 +96,7 @@
           <tr><td>Space</td><td>jump</td><td>1–5 / wheel</td><td>rifle · pistol · knife · flash · AWP</td></tr>
           <tr><td>Ctrl or C</td><td>crouch</td><td>Q</td><td>last weapon</td></tr>
           <tr><td>E (hold)</td><td>plant / defuse</td><td>B</td><td>buy menu (Defusal)</td></tr>
-          <tr><td>Mouse 2</td><td>AWP zoom · knife stab</td><td>Tab</td><td>scoreboard (hold)</td></tr>
+          <tr><td>Mouse 2</td><td>AWP zoom · knife stab · rifle ADS (Valorant)</td><td>Tab</td><td>scoreboard (hold)</td></tr>
         </table>
         <button id="leave">LEAVE ROOM</button>
         <p class="note">Browsers reserve Ctrl+W (close tab) — use <b>C</b> to crouch while holding W.</p>

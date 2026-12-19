@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import type { Vec3 } from './mapData';
 import type { HitTarget } from './hitscan';
+import type { StepTracker } from './footsteps';
 import { HITBOX, hitboxesFor } from './hitboxes';
 import type { MatchMode, RosterEntry, SnapPlayer, Team } from './protocol';
 import type { WeaponId } from './weaponDefs';
@@ -244,6 +245,14 @@ export class RemotePlayers {
 
   position(id: string): Vec3 | null {
     return this.remotes.get(id)?.shown ?? null;
+  }
+
+  /** Footsteps of running, standing remotes from their interpolated positions (zero network traffic). */
+  footsteps(dt: number, steps: StepTracker, play: (feet: Vec3) => void): void {
+    for (const r of this.remotes.values()) {
+      if (!r.alive) steps.forget(r.id);
+      else if (steps.update(r.id, r.shown, dt, r.crouch < 0.5)) play([r.shown[0], r.shown[1] + 0.1, r.shown[2]]);
+    }
   }
 
   dispose(): void {

@@ -7,6 +7,7 @@ import type { Vec3 } from '../src/mapData';
 import { WEAPONS } from '../src/weaponDefs';
 import { PLAYER_CFG } from '../src/playerController';
 import { encode, isVec3, type ClientMsg, type ServerMsg } from '../src/protocol';
+import { tagsOnHit } from '../src/presets';
 import { HISTORY_MS, minShotGap, resolveHit, shotEnd, type Player, type RoomCtx } from './combat';
 import type { FlashQueue } from './combat';
 
@@ -62,7 +63,8 @@ export function onShot(ctx: RoomCtx, s: Player, m: Extract<ClientMsg, { t: 'shot
 
   const head = res.part === 'head' && def.kind !== 'melee';
   t.hp = Math.max(0, t.hp - res.dmg);
-  ctx.broadcast({ t: 'hit', shooter: s.id, target: t.id, dmg: res.dmg, head, hp: t.hp, from: m.o });
+  const tag = tagsOnHit(ctx.settings) && t.hp > 0 ? 1 : undefined; // Valorant: the server decides who is slowed
+  ctx.broadcast({ t: 'hit', shooter: s.id, target: t.id, dmg: res.dmg, head, hp: t.hp, from: m.o, tag });
   if (t.hp <= 0) {
     ctx.kill(t);
     s.kills++;

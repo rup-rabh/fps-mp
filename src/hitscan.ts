@@ -68,3 +68,9 @@ export function castRay(
   normal[axis] = d[axis] > 0 ? -1 : 1;
   return { t: best, point, normal, target };
 }
+
+/** Hit on the side of an invisible desk volume (knee space): no floating bullet hole. Desk tops still mark. */
+export function onClipSide(h: RayHit, boxes: readonly MapBox[]): boolean {
+  const p = h.point, e = 1e-3;
+  return h.normal[1] !== 1 && boxes.some((b) => b.mat === 'clip' && p.every((v, i) => v > b.min[i] - e && v < b.max[i] + e));
+}

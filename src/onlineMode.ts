@@ -19,6 +19,8 @@ import {
 import { DefusalClient, type DefusalHost } from './defusalClient';
 import { getMap, isMapId } from './maps';
 import type { CamPose } from './spectate';
+import { sanitizeSettings, type RoomSettings } from './presets';
+import { StepTracker } from './footsteps';
 
 const TICKS_PER_SEND = Math.round(60 / SEND_HZ); // 3 at 20 Hz
 
@@ -45,6 +47,7 @@ export class OnlineMode implements GameMode {
   private deaths = 0;
   private unsubs: (() => void)[] = [];
   private dz: DefusalClient | null = null; // Bomb Defusal presentation (null in FFA / TDM)
+  private readonly steps = new StepTracker(); // remote footsteps
 
   constructor(private readonly game: Game, readonly room: string, name: string) {
     this.remotes = new RemotePlayers(game.scene);
@@ -83,6 +86,8 @@ export class OnlineMode implements GameMode {
   setMatchMode(mode: MatchMode): void { this.net.send({ t: 'mode', mode }); }
   setMap(map: MapId): void { this.net.send({ t: 'map', map }); }
   switchTeam(): void { this.net.send({ t: 'team' }); }
+  /** Host: change room rules (the server validates and broadcasts `room_settings`). */
+  setSettings(s: Partial<RoomSettings>): void { this.net.send({ t: 'settings', s }); }
 
   hitTargets(): HitTarget[] {
     return this.remotes.hitTargets(this.matchMode, this.localTeam);
@@ -121,6 +126,7 @@ export class OnlineMode implements GameMode {
   frame(dt: number): void {
     if (this.clockOffset !== null) {
       this.remotes.update(performance.now() + this.clockOffset - INTERP_DELAY_MS, dt);
+      this.remotes.footsteps(dt, this.steps, (p) => this.game.sfx.footstepAt(p));
     }
     this.mhud.frame(dt);
     this.dz?.frame(dt);
@@ -165,9 +171,9 @@ export class OnlineMode implements GameMode {
         return;
       }
       case 'shot': {
-        const gain = this.game.falloff(this.remotes.position(m.id) ?? m.o, 12);
-        if (m.w === 'knife') return this.game.sfx.swish(m.h === 1, gain);
-        this.game.sfx.gunshot(m.w, gain);
+        if (!isVec3(m.o)) return;
+        if (m.w === 'knife') return this.game.sfx.swishAt(m.h === 1, m.o);
+        this.game.sfx.gunshotAt(m.w, m.o); // panned, distance-muffled, wall-occluded
         this.remotes.fired(m.id);
         if (isVec3(m.e)) this.game.remoteTracer(this.remotes.muzzle(m.id) ?? m.o, m.e);
         return;
@@ -192,6 +198,7 @@ export class OnlineMode implements GameMode {
           const world = Math.atan2(-(m.from[0] - p.pos[0]), -(m.from[2] - p.pos[2]));
           this.mhud.damage(world - p.yaw);
           this.game.sfx.hurt();
+          if (m.tag === 1) p.tag(); // Valorant tagging (server-decided)
         }
         return;
       case 'kill': {
@@ -211,6 +218,10 @@ export class OnlineMode implements GameMode {
       }
       case 'spawn':
         if (m.id === this.localId) this.spawnSelf(m.spawn, m.hp);
+        return;
+      case 'room_settings':
+        this.game.setRules(sanitizeSettings(m.s));
+        this.onRoomChange?.();
         return;
       case 'full':
         this.onFatal?.(`Room ${this.room} is full (10 players max).`);

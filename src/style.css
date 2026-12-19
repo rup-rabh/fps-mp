@@ -38,7 +38,9 @@ body { font: 13px/1.4 ui-monospace, Consolas, monospace; color: #eee; user-selec
 #slots span.empty { opacity: .3; }
 
 #perf { position: fixed; left: 10px; top: 8px; color: #cfc; font-size: 12px; }
-#stats { position: fixed; right: 12px; top: 8px; }
+#topRight { position: fixed; right: 12px; top: 8px; display: flex; gap: 8px; align-items: center; }
+#presetBadge { font-size: 10px; letter-spacing: 1px; padding: 1px 6px; border: 1px solid rgba(255,255,255,.35); border-radius: 3px; opacity: .8; }
+#crosshair.ads { transform: scale(.7); }
 #log { position: fixed; right: 12px; top: 30px; text-align: right; }
 #log div { margin-top: 2px; }
 #log .head { color: #ff6b6b; }
@@ -55,7 +57,8 @@ body { font: 13px/1.4 ui-monospace, Consolas, monospace; color: #eee; user-selec
 #menu, #lobby { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
   background: rgba(10, 12, 16, .72); }
 #lobby { background: rgba(10, 12, 16, .55); }
-#menu .panel, #lobby .panel { width: 440px; padding: 24px 28px; background: #1b1e24; border: 1px solid #333a44; }
+#menu .panel, #lobby .panel { width: 440px; padding: 24px 28px; background: #1b1e24; border: 1px solid #333a44;
+  max-height: 96vh; overflow-y: auto; box-sizing: border-box; }
 #menu h1, #lobby h1 { margin: 0 0 16px; font-size: 22px; letter-spacing: 2px; }
 #menu h1 span, #lobby h1 span { font-size: 13px; opacity: .55; letter-spacing: 0; }
 #menu button, #lobby button { width: 100%; padding: 10px; margin-bottom: 10px; font: inherit; font-size: 13px;
@@ -76,6 +79,12 @@ body { font: 13px/1.4 ui-monospace, Consolas, monospace; color: #eee; user-selec
 #menu label span { float: right; color: #ffd24a; }
 #menu input[type=range] { display: block; width: 100%; margin-top: 4px; accent-color: #ffd24a; }
 #menu label.row { display: flex; gap: 8px; align-items: center; }
+#matchSettings { margin-bottom: 12px; padding-bottom: 4px; border-bottom: 1px solid #2a2f37; }
+#matchSettings .msHead { font-size: 11px; letter-spacing: 1px; opacity: .8; margin-bottom: 6px; }
+#matchSettings .msHead em { font-style: normal; color: #ffd24a; margin-left: 6px; letter-spacing: 0; }
+#menu .row2.ms button { padding: 6px 2px; margin-bottom: 6px; font-size: 11px; }
+#matchSettings .msChecks { display: flex; flex-wrap: wrap; gap: 0 14px; font-size: 12px; }
+#matchSettings .msChecks label { margin-bottom: 6px; }
 #menu .keys { width: 100%; margin-top: 10px; border-collapse: collapse; font-size: 12px; }
 #menu .keys td { padding: 3px 4px; border-top: 1px solid #2a2f37; }
 #menu .keys td:nth-child(odd) { color: #ffd24a; white-space: nowrap; }

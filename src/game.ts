@@ -6,17 +6,18 @@
 import * as THREE from 'three';
 import type { MapData, SpawnPoint, Vec3 } from './mapData';
 import { ARENA } from './maps';
-import { SLOTS } from './weaponDefs';
 import { Effects } from './effects';
 import { BlindOverlay, Grenades } from './grenades';
 import { flashBlind, viewForward } from './flashbang';
 import { Impacts, buildWorld, type BuiltWorld } from './world';
 import { NO_INPUT, PlayerController } from './playerController';
 import { WeaponSystem, type ShotFired } from './weapons';
-import { castRay, type HitTarget, type RayHit } from './hitscan';
+import { castRay, onClipSide, type HitTarget, type RayHit } from './hitscan';
 import { Sfx } from './audio';
 import { Hud, type Settings } from './hud';
 import { Input } from './input';
+import { StepTracker } from './footsteps';
+import { DEFAULT_SETTINGS, PRESET_BADGE, moveTuning, type RoomSettings } from './presets';
 
 export const TICK = 1 / 60;
 const MAX_STEPS = 5;
@@ -67,7 +68,10 @@ export class Game {
   readonly grenades: Grenades;
   readonly blind = new BlindOverlay();
   mode: GameMode | null = null;
+  /** Room rules (preset, recoil, sounds, gravity, auto-reload): the server's online, the menu's offline. */
+  rules: RoomSettings = { ...DEFAULT_SETTINGS };
   tickCount = 0;
+  private readonly steps = new StepTracker(); // own footsteps, by distance travelled
   private acc = 0;
   private lastTime = performance.now();
   private nextFrame = 0;
@@ -81,7 +85,7 @@ export class Game {
     this.camera.rotation.order = 'YXZ';
     this.impacts = new Impacts(scene);
     this.effects = new Effects(scene);
-    this.grenades = new Grenades(scene, (p) => this.detonate(p), (p) => this.sfx.bounce(this.falloff(p, 15)));
+    this.grenades = new Grenades(scene, (p) => this.detonate(p), (p) => this.sfx.bounceAt(p));
     this.input = new Input(renderer.domElement);
     this.sfx.setVolume(settings.volume);
     this.hud = new Hud(settings, (s) => this.sfx.setVolume(s.volume));
@@ -97,25 +101,19 @@ export class Game {
       innerWidth / innerHeight,
     );
     this.input.onPress = (code) => {
-      if (this.mode?.onKey?.(code)) return;
-      if (!this.mode?.canAct) return;
-      const slot = /^Digit([1-5])$/.exec(code);
-      if (slot) this.weapons.switchTo(SLOTS[Number(slot[1]) - 1]);
-      else if (code === 'WheelDown') this.weapons.cycle(1);
-      else if (code === 'WheelUp') this.weapons.cycle(-1);
-      else if (code === 'KeyQ') this.weapons.toggleLast();
-      else if (code === 'KeyR') this.weapons.reload();
+      if (!this.mode?.onKey?.(code) && this.mode?.canAct) this.weapons.onKey(code); // 1–5, wheel, Q, R
     };
     const fit = () => { // canvas exactly fills the viewport (HUD and crosshair are viewport-anchored)
       if (renderer.domElement.width === innerWidth && renderer.domElement.height === innerHeight) return;
       renderer.setSize(innerWidth, innerHeight);
       this.camera.aspect = innerWidth / innerHeight;
       this.camera.updateProjectionMatrix();
-      this.weapons.resize(this.camera.aspect);
+      this.weapons.vm.resize(this.camera.aspect);
     };
     addEventListener('resize', fit);
     new ResizeObserver(fit).observe(document.documentElement); // also catches zoom / emulation without 'resize'
     this.setMap(ARENA);
+    this.setRules(this.rules);
     requestAnimationFrame((t) => this.frame(t));
   }
 
@@ -126,9 +124,19 @@ export class Game {
     this.world?.dispose();
     this.world = buildWorld(this.scene, map);
     this.player.setBoxes(map.boxes);
+    this.sfx.setBoxes(map.boxes); // sound occlusion
     this.grenades.clear();
     this.blind.clear();
     this.player.spawn(map.playerSpawns[0]);
+  }
+
+  /** Apply room rules between ticks: movement preset + gravity, gunplay, HUD badge. */
+  setRules(r: RoomSettings): void {
+    this.rules = { ...r };
+    this.player.tune = moveTuning(r);
+    this.weapons.setRules(this.rules);
+    this.hud.badge(PRESET_BADGE[r.preset]);
+    this.sfx.world = r.sounds;
   }
 
   start(mode: GameMode): void {
@@ -156,7 +164,7 @@ export class Game {
   /** A flashbang went off at `pos`: burst, bang, and blind the local view if it can see it. */
   detonate(pos: Vec3): void {
     this.effects.flashBurst(pos);
-    this.sfx.bang(this.falloff(pos, 18));
+    this.sfx.bangAt(pos);
     const p = this.player;
     const b = flashBlind(p.eyePosition(1), viewForward(p.yaw, p.pitch), pos, this.map.boxes);
     if (!b) return;
@@ -167,12 +175,6 @@ export class Game {
   /** Tracer for someone else's shot, from their gun to where it landed. */
   remoteTracer(from: Vec3, to: Vec3): void {
     this.effects.tracer(from, to);
-  }
-
-  /** 1 next to the listener, falling off with distance (half at `half` m). */
-  falloff(pos: Vec3, half: number): number {
-    const me = this.player.pos;
-    return 1 / (1 + Math.hypot(pos[0] - me[0], pos[1] - me[1], pos[2] - me[2]) / half);
   }
 
   /** Requests pointer lock + unlocks audio. Must run inside a click handler. */
@@ -190,18 +192,12 @@ export class Game {
       if (hit?.target) this.sfx.knifeHit();
     } else {
       this.sfx.gunshot(def.id);
-      if (hit && !hit.target && !this.onClip(hit)) this.impacts.add(hit.point, hit.normal);
+      if (hit && !hit.target && !onClipSide(hit, this.map.boxes)) this.impacts.add(hit.point, hit.normal);
       const o = shot.origin, d = shot.dir, t = hit ? hit.t : def.range;
       const m = MUZZLE_OFFSET.clone().applyMatrix4(this.camera.matrixWorld);
       this.effects.tracer([m.x, m.y, m.z], [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t]);
     }
     this.mode.onShot(shot, hit);
-  }
-
-  /** Hit on the side of an invisible desk volume (knee space): no floating bullet hole. Desk tops still mark. */
-  private onClip(h: RayHit): boolean {
-    const p = h.point, e = 1e-3;
-    return h.normal[1] !== 1 && this.map.boxes.some((b) => b.mat === 'clip' && p.every((v, i) => v > b.min[i] - e && v < b.max[i] + e));
   }
 
   private handleThrow(origin: Vec3, dir: Vec3): void {
@@ -216,7 +212,9 @@ export class Game {
     const active = this.input.locked && mode.canAct && !mode.frozen;
     const p = this.player;
     p.speedScale = this.weapons.moveMult;
-    p.fixedUpdate(active ? this.input.move() : NO_INPUT, TICK);
+    const move = active ? this.input.move() : NO_INPUT;
+    p.fixedUpdate(move, TICK);
+    if (this.steps.update('', p.pos, TICK, p.onGround && !p.crouched && !move.walk)) this.sfx.footstep(); // Shift = silent
     this.weapons.tick(TICK, {
       trigger: active && !mode.menuSuppressed && this.input.mouseDown, // no shooting while the buy menu is up
       secondary: active && !mode.menuSuppressed && this.input.rightDown,
@@ -268,11 +266,13 @@ export class Game {
     const spec = mode?.camera?.() ?? null; // dead in Defusal: look through a teammate's eyes
     const eye = spec ? spec.pos : p.eyePosition(alpha);
     this.camera.position.set(eye[0], eye[1], eye[2]);
+    this.sfx.listen(eye, spec ? spec.yaw : p.yaw); // spatial sounds are heard from the camera
     if (spec) this.camera.rotation.set(spec.pitch, spec.yaw, 0);
     else this.camera.rotation.set(p.pitch + this.weapons.punchPitch, p.yaw + this.weapons.punchYaw, 0);
     const scoped = !!mode?.canAct && this.weapons.zoom > 0;
     this.hud.scope(scoped);
-    const fov = (scoped && this.weapons.fov) || BASE_FOV;
+    this.hud.ads(!!mode?.canAct && this.weapons.ads);
+    const fov = mode?.canAct ? this.weapons.fovFor(BASE_FOV) : BASE_FOV;
     if (fov !== this.camera.fov) {
       this.camera.fov = fov;
       this.camera.updateProjectionMatrix();
@@ -293,7 +293,7 @@ export class Game {
     r.render(this.scene, this.camera);
     if (mode?.canAct && !scoped) { // scoped: hide the viewmodel
       r.clearDepth();
-      r.render(this.weapons.vmScene, this.weapons.vmCamera);
+      r.render(this.weapons.vm.scene, this.weapons.vm.camera);
     }
   }
 }
